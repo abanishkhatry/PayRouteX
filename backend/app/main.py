@@ -1,0 +1,39 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from redis.asyncio import Redis
+
+from app.api import health
+from app.core.config import Settings, get_settings
+from app.core.correlation import CorrelationMiddleware
+from app.core.database import create_engine
+from app.core.health import postgres_check, rabbitmq_check, redis_check
+from app.core.logging import configure_logging
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings: Settings = app.state.settings
+    engine = create_engine(settings)
+    redis = Redis.from_url(str(settings.redis_url))
+    app.state.health_checks = {
+        "postgres": postgres_check(engine),
+        "redis": redis_check(redis),
+        "rabbitmq": rabbitmq_check(str(settings.rabbitmq_url)),
+    }
+    try:
+        yield
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings.log_level)
+    app = FastAPI(title="PayRouteX", version="0.1.0", lifespan=lifespan)
+    app.state.settings = settings
+    app.add_middleware(CorrelationMiddleware)
+    app.include_router(health.router)
+    return app

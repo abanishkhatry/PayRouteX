@@ -1,0 +1,41 @@
+# PayRouteX architecture plan
+
+## Services
+- **API (FastAPI):** validates requests, creates payments, runs the fast path and serves status and admin endpoints. Routing is a module inside it, not a service.
+- **Workers:** outbox publisher, payment worker (retry and recovery) and reconciliation worker. They share the API's codebase and domain functions, so there is one set of state rules.
+- **Processors A, B, C:** one shared simulator codebase run as three containers with different config. Each has its own SQLite ledger on its own volume, so it stays independent of PayRouteX's Postgres.
+- **Stores:** Postgres is authoritative. Redis holds health, metrics and breaker state. RabbitMQ only carries job IDs; workers always reload state from Postgres.
+
+## Transaction and execution boundaries
+- **Tx 1, create:** payment (`PENDING`), idempotency record and event.
+- **Tx 2, claim:** move the payment to `PROCESSING` if its version matches; insert the routing decision and the attempt with its processor key and lease.
+- **HTTP call:** runs only after Tx 2 commits, with a strict deadline and no DB connection held.
+- **Tx 3, record:** update the attempt and payment if still unresolved, and add the event. If follow-up is needed, add the reconciliation job and outbox event here too.
+- A crash after Tx 1 is safe to execute later. A crash after Tx 2 is treated as `UNKNOWN`, never as failed.
+
+## Concurrency and idempotency
+- Unique constraints on `(merchant_id, idempotency_key)` and on `payments.order_id` settle simultaneous duplicates.
+- A partial unique index allows only one attempt per payment that is unresolved or succeeded. This blocks double charging even if the code has a bug.
+- Every payment update checks status and version. Terminal states have no outgoing transitions, so late workers change nothing.
+- Same key and same contents returns the existing payment; same key with different contents returns 409.
+
+## Failure and reconciliation
+- **Confirmed no charge:** may retry or fail over, up to a set attempt limit. **Decline or permanent error:** `FAILED`. **Anything else**, including a timeout or bare 5xx: `UNKNOWN`.
+- "No charge" counts only if the processor has recorded it as final for that key. Otherwise a delayed original request could still charge after we fail over.
+- Reconciliation looks up the original key. If there is no record, it resends to the same processor with the same key.
+- Checks back off and then set `requires_manual_review`; the payment stays unresolved. Open breakers block new payments, not reconciliation.
+- **Redis down:** round robin over eligible processors, with a small in-process concurrency cap. **Postgres down:** no new charges.
+
+## Changes to the spec (please confirm)
+- Add transitions `PENDING → FAILED` (no eligible processor) and `RECONCILING → PROCESSING` (retry after a confirmed no charge).
+- Add lease owner and expiry to attempts and reconciliation jobs.
+- A second key for an already-paid-for or in-progress order returns 409 with the existing payment ID. Paying again after a decline needs a new order.
+
+## Build order
+1. **Foundation:** monorepo, FastAPI and React skeletons, Compose with Postgres, Redis and RabbitMQ, Alembic, health checks, tests, README. **Stop for your review.**
+2. **Payment core:** orders, payments, state machine and idempotency. Proof: 100 simultaneous duplicates create one payment.
+3. **Processors:** simulators, ledgers, faults and execution. Ambiguous payments stay `UNKNOWN` until step 6.
+4. **Routing:** eligibility, four policies and recorded explanations.
+5. **Reliability:** leases, circuit breakers, retry classification and failover.
+6. **Recovery:** outbox, workers and reconciliation. Proof: a lost response or killed worker ends with exactly one ledger charge.
+7. **Storefront, dashboard, observability, then benchmarks** (Milestones 7–10), with each invariant mapped to its test in `docs/`.
