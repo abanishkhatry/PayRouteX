@@ -3,12 +3,12 @@
 from pathlib import Path
 
 import pytest
+from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import create_engine, text
 
-from alembic import command
 from app.core.config import get_settings
 from app.main import create_app
 

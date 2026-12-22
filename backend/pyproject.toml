@@ -29,7 +29,7 @@ select = ["E", "F", "I", "UP", "B", "ASYNC", "SIM", "RUF"]
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["app", "tests", "alembic/env.py"]
+files = ["app", "tests", "migrations/env.py"]
 explicit_package_bases = true
 
 [tool.pytest.ini_options]
