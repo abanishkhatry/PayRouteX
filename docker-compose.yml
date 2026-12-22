@@ -1,0 +1,56 @@
+# Local data services. Ports are bound to 127.0.0.1, so only this machine can reach them.
+name: payroutex
+
+services:
+  postgres:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_USER: payroutex
+      POSTGRES_PASSWORD: payroutex
+      POSTGRES_DB: payroutex
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # Checked over TCP: during first-time setup Postgres only answers on its socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "payroutex"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  redis:
+    image: redis:7.4.12-alpine
+    # Not saved to disk on purpose: Redis is never the source of truth, so losing it must be safe.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  rabbitmq:
+    image: rabbitmq:4.4.2-management-alpine
+    # RabbitMQ stores data under its hostname, so a fixed one keeps queues across restarts.
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: payroutex
+      RABBITMQ_DEFAULT_PASS: payroutex
+    ports:
+      - "127.0.0.1:${RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      # Not rabbitmq-diagnostics: run as root during startup, it can create the Erlang
+      # cookie with the wrong owner and crash the broker.
+      test: ["CMD", "nc", "-z", "127.0.0.1", "5672"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
