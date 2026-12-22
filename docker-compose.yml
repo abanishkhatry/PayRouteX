@@ -1,5 +1,19 @@
-# Local data services. Ports are bound to 127.0.0.1, so only this machine can reach them.
+# Local services. Ports are bound to 127.0.0.1, so only this machine can reach them.
 name: payroutex
+
+# The three processors run the same image; only their settings and ledger volume differ.
+x-processor: &processor
+  image: payroutex-processor
+  build: ./processors
+  healthcheck:
+    test:
+      - CMD
+      - .venv/bin/python
+      - -c
+      - import urllib.request; urllib.request.urlopen("http://127.0.0.1:9000/health", timeout=2)
+    interval: 5s
+    timeout: 3s
+    retries: 12
 
 services:
   postgres:
@@ -51,6 +65,39 @@ services:
       timeout: 3s
       retries: 24
 
+  processor-a:
+    <<: *processor
+    env_file: ./processors/config/a.env
+    environment:
+      PROCESSOR_LEDGER_PATH: /data/ledger.db
+    ports:
+      - "127.0.0.1:${PROCESSOR_A_PORT:-9001}:9000"
+    volumes:
+      - processor-a-data:/data
+
+  processor-b:
+    <<: *processor
+    env_file: ./processors/config/b.env
+    environment:
+      PROCESSOR_LEDGER_PATH: /data/ledger.db
+    ports:
+      - "127.0.0.1:${PROCESSOR_B_PORT:-9002}:9000"
+    volumes:
+      - processor-b-data:/data
+
+  processor-c:
+    <<: *processor
+    env_file: ./processors/config/c.env
+    environment:
+      PROCESSOR_LEDGER_PATH: /data/ledger.db
+    ports:
+      - "127.0.0.1:${PROCESSOR_C_PORT:-9003}:9000"
+    volumes:
+      - processor-c-data:/data
+
 volumes:
   postgres-data:
   rabbitmq-data:
+  processor-a-data:
+  processor-b-data:
+  processor-c-data:

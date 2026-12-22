@@ -7,8 +7,8 @@ help: ## Show these commands
 .env:
 	cp .env.example .env
 
-up: .env ## Start Postgres, Redis and RabbitMQ, and wait until they are healthy
-	docker compose up -d --wait
+up: .env ## Start the data services and processors, and wait until they are healthy
+	docker compose up -d --build --wait
 
 down: ## Stop the services and keep their data
 	docker compose down
@@ -24,12 +24,14 @@ dev: .env ## Run the backend on port 8001 with auto-reload
 
 test: ## Run unit tests (no services needed)
 	cd backend && uv run pytest
+	cd processors && uv run pytest
 
 test-integration: .env ## Run integration tests (needs `make up`)
 	cd backend && uv run pytest -m integration
 
 lint: ## Check lint, formatting and types
 	cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy
+	cd processors && uv run ruff check . && uv run ruff format --check . && uv run mypy
 
 reset: ## Stop the services and DELETE all local data
 	docker compose down --volumes

@@ -10,7 +10,7 @@ processors, demonstrated through a fictional coffee shop. No real money or card 
 You need Docker and [uv](https://docs.astral.sh/uv/).
 
 ```sh
-make up        # start Postgres, Redis and RabbitMQ
+make up        # start Postgres, Redis, RabbitMQ and the three processors
 make migrate   # apply database migrations
 make dev       # run the backend on http://localhost:8001
 ```
@@ -25,5 +25,6 @@ Run `make` to list every command. `make down` keeps your data; `make reset` dele
 | RabbitMQ dashboard | <http://localhost:15672> | `payroutex` / `payroutex` |
 | Postgres | `127.0.0.1:5433`, database `payroutex` | `payroutex` / `payroutex` |
 | Redis | `127.0.0.1:6379` | none |
+| Processors A, B, C | <http://localhost:9001/health>, `9002`, `9003` | none |
 
 If a port is already in use, change it in `.env` and run `make up` again.
