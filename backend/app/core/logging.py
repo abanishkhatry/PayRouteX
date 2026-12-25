@@ -1,3 +1,6 @@
+# Controls how the backend writes down what its doing.
+# Each message is one line of JSON, stamped with the ID of the request it belongs to.
+
 import json
 import logging
 from contextvars import ContextVar
