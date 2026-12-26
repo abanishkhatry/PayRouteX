@@ -7,21 +7,24 @@ processors, demonstrated through a fictional coffee shop. No real money or card 
 
 ## Getting started
 
-You need Docker and [uv](https://docs.astral.sh/uv/).
+You need Docker, [uv](https://docs.astral.sh/uv/) and Node.js 22.12 or newer.
 
 ```sh
 make up        # start Postgres, Redis, RabbitMQ and the three processors
 make migrate   # apply database migrations
-make dev       # run the backend on http://localhost:8001
+make dev       # run the backend on http://localhost:8010
+make web       # in a second terminal: run the frontend on http://localhost:5174
 ```
 
-Then open <http://localhost:8001/health/ready>. All three dependencies should be `up`.
+Then open <http://localhost:5174/admin>. The health panel should show all three services as up.
 
 Run `make` to list every command. `make down` keeps your data; `make reset` deletes it.
 
 | Service | Address | Login |
 |---|---|---|
-| Backend API docs | <http://localhost:8001/docs> | none |
+| Storefront | <http://localhost:5174> | none |
+| Admin dashboard | <http://localhost:5174/admin> | none yet |
+| Backend API docs | <http://localhost:8010/docs> | none |
 | RabbitMQ dashboard | <http://localhost:15672> | `payroutex` / `payroutex` |
 | Postgres | `127.0.0.1:5433`, database `payroutex` | `payroutex` / `payroutex` |
 | Redis | `127.0.0.1:6379` | none |
