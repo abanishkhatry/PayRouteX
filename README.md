@@ -7,16 +7,25 @@ processors, demonstrated through a fictional coffee shop. No real money or card 
 
 ## Getting started
 
-You need Docker, [uv](https://docs.astral.sh/uv/) and Node.js 22.12 or newer.
+You need Docker. To work on the code you also need [uv](https://docs.astral.sh/uv/) and
+Node.js 22.12 or newer.
 
 ```sh
-make up        # start Postgres, Redis, RabbitMQ and the three processors
-make migrate   # apply database migrations
-make dev       # run the backend on http://localhost:8010
-make web       # in a second terminal: run the frontend on http://localhost:5174
+make up        # build and start everything, including database migrations
 ```
 
 Then open <http://localhost:5174/admin>. The health panel should show all three services as up.
+
+While changing code, replace a container with a version that reloads as you save. Each command
+stops the matching container first, and `make up` brings it back.
+
+```sh
+make dev       # backend
+make web       # in a second terminal: frontend
+```
+
+When `make dev` is running, use `make web` too: the frontend container only talks to the backend
+container. After adding a migration, run `make migrate`.
 
 Run `make` to list every command. `make down` keeps your data; `make reset` deletes it.
 
@@ -30,4 +39,5 @@ Run `make` to list every command. `make down` keeps your data; `make reset` dele
 | Redis | `127.0.0.1:6379` | none |
 | Processors A, B, C | <http://localhost:9001/health>, `9002`, `9003` | none |
 
-If a port is already in use, change it in `.env` and run `make up` again.
+If a data service or processor port is already in use, change it in `.env` and run `make up`
+again. The frontend and backend ports, 5174 and 8010, are fixed.

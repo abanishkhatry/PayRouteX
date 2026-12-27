@@ -7,7 +7,7 @@ help: ## Show these commands
 .env:
 	cp .env.example .env
 
-up: .env ## Start the data services and processors, and wait until they are healthy
+up: .env ## Start the whole project in containers and wait until it is healthy
 	docker compose up -d --build --wait
 
 down: ## Stop the services and keep their data
@@ -16,17 +16,20 @@ down: ## Stop the services and keep their data
 logs: ## Follow the service logs
 	docker compose logs -f
 
-migrate: .env ## Apply database migrations
+migrate: .env ## Apply database migrations (`make up` also does this)
 	cd backend && uv run alembic upgrade head
 
-dev: .env ## Run the backend on port 8010 with auto-reload
+# `dev` and `web` take over the port of the container they replace; `make up` brings it back.
+dev: .env ## Run the backend from your files, with auto-reload (after `make up`)
+	docker compose stop backend
 	cd backend && uv run uvicorn app.main:create_app --factory --reload --port 8010
 
 frontend/node_modules: frontend/package-lock.json
 	cd frontend && npm ci
 	@touch $@
 
-web: frontend/node_modules ## Run the frontend on port 5174 (needs `make dev` in another terminal)
+web: frontend/node_modules ## Run the frontend from your files, with live updates (after `make up`)
+	docker compose stop frontend
 	cd frontend && npm run dev
 
 test: frontend/node_modules ## Run unit tests (no services needed)

@@ -6,6 +6,10 @@
 - **Processors A, B, C:** one shared simulator codebase run as three containers with different config. Each has its own SQLite ledger on its own volume, so it stays independent of PayRouteX's Postgres.
 - **Stores:** Postgres is authoritative. Redis holds health, metrics and breaker state. RabbitMQ only carries job IDs; workers always reload state from Postgres.
 
+## Local setup
+- `make up` runs everything in containers. Migrations are a separate job that must finish before the API starts, so the API never changes tables itself.
+- Postgres runs locally in a container for now. Supabase was considered for access from other devices and postponed.
+
 ## Transaction and execution boundaries
 - **Tx 1, create:** payment (`PENDING`), idempotency record and event.
 - **Tx 2, claim:** move the payment to `PROCESSING` if its version matches; insert the routing decision and the attempt with its processor key and lease.

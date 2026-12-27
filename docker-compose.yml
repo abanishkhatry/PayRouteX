@@ -1,4 +1,4 @@
-# Local services. Ports are bound to 127.0.0.1, so only this machine can reach them.
+# The whole project on one machine. Ports are bound to 127.0.0.1, so only this machine can reach them.
 name: payroutex
 
 # The three processors run the same image; only their settings and ledger volume differ.
@@ -14,6 +14,17 @@ x-processor: &processor
     interval: 5s
     timeout: 3s
     retries: 12
+
+# The API and the migrations run the same image. Inside a container 127.0.0.1 is the container
+# itself, so these addresses use the service names below instead of the ones in .env.
+x-backend: &backend
+  image: payroutex-backend
+  build: ./backend
+  environment:
+    DATABASE_URL: postgresql+psycopg://payroutex:payroutex@postgres:5432/payroutex
+    REDIS_URL: redis://redis:6379/0
+    RABBITMQ_URL: amqp://payroutex:payroutex@rabbitmq:5672/
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 services:
   postgres:
@@ -94,6 +105,50 @@ services:
       - "127.0.0.1:${PROCESSOR_C_PORT:-9003}:9000"
     volumes:
       - processor-c-data:/data
+
+  # Runs once and stops; "Exited (0)" means it worked.
+  migrations:
+    <<: *backend
+    command: [".venv/bin/alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  backend:
+    <<: *backend
+    ports:
+      - "127.0.0.1:8010:8000"
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      # Started first but not required: the backend runs without them and reports "degraded".
+      redis:
+        condition: service_started
+      rabbitmq:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD
+        - .venv/bin/python
+        - -c
+        - import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/ready", timeout=4)
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  frontend:
+    image: payroutex-frontend
+    build: ./frontend
+    ports:
+      - "127.0.0.1:5174:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
 
 volumes:
   postgres-data:
