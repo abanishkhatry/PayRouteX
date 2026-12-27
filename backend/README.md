@@ -11,3 +11,8 @@ To create a migration after changing a model, run this from `backend/` and revie
 ```sh
 uv run alembic revision --autogenerate -m "describe the change"
 ```
+
+New models must also be imported in `app/models/__init__.py`, or Alembic will not see them.
+
+`make test-integration` recreates and uses its own database, `payroutex_test`, so your local data
+is not touched.
