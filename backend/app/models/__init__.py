@@ -3,5 +3,15 @@
 from app.core.database import Base
 from app.models.catalog import CardProfile, Product
 from app.models.order import Order, OrderStatus
+from app.models.payment import IdempotencyRecord, Payment, PaymentEvent
 
-__all__ = ["Base", "CardProfile", "Order", "OrderStatus", "Product"]
+__all__ = [
+    "Base",
+    "CardProfile",
+    "IdempotencyRecord",
+    "Order",
+    "OrderStatus",
+    "Payment",
+    "PaymentEvent",
+    "Product",
+]
