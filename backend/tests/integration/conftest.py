@@ -1,14 +1,16 @@
 """Gives the integration tests their own database, so they never touch your local data."""
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Engine, create_engine, make_url, text
 
 from app.core.config import get_settings
+from app.main import create_app
 
 TEST_DATABASE = "payroutex_test"
 
@@ -39,3 +41,14 @@ def database_engine(alembic_config: Config) -> Iterator[Engine]:
         yield engine
         engine.dispose()
     get_settings.cache_clear()
+
+
+@pytest.fixture
+async def client() -> AsyncIterator[AsyncClient]:
+    """Calls the real app, connected to the test database."""
+    app = create_app()
+    async with (
+        app.router.lifespan_context(app),
+        AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
+    ):
+        yield client

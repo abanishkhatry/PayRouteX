@@ -1,8 +1,12 @@
 # File responsible for setting up how the backend talks to Postgres.
 # Uses SQLAlchemy, a library that lets us work with database tables as Python Classes.
 
+from collections.abc import AsyncIterator
+from typing import Annotated
+
+from fastapi import Depends, Request
 from sqlalchemy import MetaData
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import Settings
@@ -39,3 +43,15 @@ def create_engine(settings: Settings) -> AsyncEngine:
         # checks if connection still works before using it
         pool_pre_ping=True,
     )
+
+
+# A session is one request's conversation with Postgres. It borrows a connection from the pool
+# at its first query, and leaving the "async with" block gives it back, even after an error.
+# Nothing is saved unless the endpoint commits.
+async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
+    async with request.app.state.sessions() as session:
+        yield session
+
+
+# An endpoint that declares "session: SessionDep" is handed a session by FastAPI.
+SessionDep = Annotated[AsyncSession, Depends(get_session)]

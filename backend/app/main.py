@@ -3,8 +3,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.api import health
+from app.api import catalog, health
 from app.core.config import Settings, get_settings
 from app.core.correlation import CorrelationMiddleware
 from app.core.database import create_engine
@@ -16,6 +17,8 @@ from app.core.logging import configure_logging
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
     engine = create_engine(settings)
+    # Makes a new session for each request; see get_session in core/database.py.
+    app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
     redis = Redis.from_url(str(settings.redis_url))
     app.state.health_checks = {
         "postgres": postgres_check(engine),
@@ -36,4 +39,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.add_middleware(CorrelationMiddleware)
     app.include_router(health.router)
+    app.include_router(catalog.router)
     return app
