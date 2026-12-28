@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.api import catalog, health
+from app.api import catalog, health, orders
 from app.core.config import Settings, get_settings
 from app.core.correlation import CorrelationMiddleware
 from app.core.database import create_engine
@@ -40,4 +40,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(CorrelationMiddleware)
     app.include_router(health.router)
     app.include_router(catalog.router)
+    app.include_router(orders.router)
     return app
