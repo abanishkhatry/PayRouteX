@@ -23,6 +23,15 @@
 - Every payment update checks status and version. Terminal states have no outgoing transitions, so late workers change nothing.
 - Same key and same contents returns the existing payment; same key with different contents returns 409.
 
+- The unique constraints are the protection; the lookup before them only makes retries cheap. A request that loses the race rolls back and returns the winner's payment.
+- `tests/integration/test_payment_concurrency.py` proves this with 100 simultaneous requests.
+
+## Data model decisions
+- Products and card profiles use short readable IDs. Everything customers create uses UUIDs.
+- `payment_events` uses a counting number, because events saved together share a timestamp. A trigger refuses updates and deletes. The app still logs in as a database administrator, so this prevents mistakes, not misuse.
+- An order copies its total, so later price changes do not alter it.
+- `payments.selected_processor_id` and `payment_events.attempt_id` arrive with their tables in Milestone 3.
+
 ## Failure and reconciliation
 - **Confirmed no charge:** may retry or fail over, up to a set attempt limit. **Decline or permanent error:** `FAILED`. **Anything else**, including a timeout or bare 5xx: `UNKNOWN`.
 - "No charge" counts only if the processor has recorded it as final for that key. Otherwise a delayed original request could still charge after we fail over.

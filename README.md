@@ -3,7 +3,8 @@
 A distributed payment orchestration engine that routes simulated payments across several
 processors, demonstrated through a fictional coffee shop. No real money or card data is involved.
 
-**Status:** foundation in progress. See the [architecture plan](docs/architecture/overview.md).
+**Status:** orders and payments can be created safely, but no processor charges them yet, so
+payments stay `PENDING`. See the [architecture plan](docs/architecture/overview.md).
 
 ## Getting started
 
@@ -26,6 +27,9 @@ make web       # in a second terminal: frontend
 
 When `make dev` is running, use `make web` too: the frontend container only talks to the backend
 container. After adding a migration, run `make migrate`.
+
+To try a payment, open <http://localhost:8010/docs>, create an order, then create a payment for it
+with any `Idempotency-Key`. Sending the same request again returns the same payment.
 
 Run `make` to list every command. `make down` keeps your data; `make reset` deletes it.
 
