@@ -8,6 +8,7 @@ from alembic import command
 from alembic.config import Config
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Engine, create_engine, make_url, text
+from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.main import create_app
@@ -52,3 +53,10 @@ async def client() -> AsyncIterator[AsyncClient]:
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
     ):
         yield client
+
+
+@pytest.fixture
+def session(database_engine: Engine) -> Iterator[Session]:
+    """Nothing is committed, so every test leaves the database as it found it."""
+    with Session(database_engine) as session:
+        yield session

@@ -1,47 +1,18 @@
 """Tries to break each rule directly in Postgres, without going through our own code."""
 
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, text
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.domain.payment_state import PaymentStatus, is_final
-from app.models import IdempotencyRecord, Order, Payment, PaymentEvent
+from app.models import IdempotencyRecord, PaymentEvent
+from tests.integration.helpers import new_order, new_payment
 
 pytestmark = pytest.mark.integration
-
-
-@pytest.fixture
-def session(database_engine: Engine) -> Iterator[Session]:
-    """Nothing is committed, so every test leaves the database as it found it."""
-    with Session(database_engine) as session:
-        yield session
-
-
-def new_order(session: Session) -> Order:
-    order = Order(product_id="latte", quantity=1, amount_minor=500, currency="USD")
-    session.add(order)
-    session.flush()
-    return order
-
-
-def new_payment(session: Session, **changes: Any) -> Payment:
-    values: dict[str, Any] = {
-        "card_profile_id": "NP-01",
-        "amount_minor": 500,
-        "currency": "USD",
-        **changes,
-    }
-    if "order_id" not in values:
-        values["order_id"] = new_order(session).id
-    payment = Payment(**values)
-    session.add(payment)
-    session.flush()
-    return payment
 
 
 def new_record(session: Session, **changes: Any) -> None:

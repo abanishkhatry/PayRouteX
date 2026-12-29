@@ -30,7 +30,7 @@
 - Products and card profiles use short readable IDs. Everything customers create uses UUIDs.
 - `payment_events` uses a counting number, because events saved together share a timestamp. A trigger refuses updates and deletes. The app still logs in as a database administrator, so this prevents mistakes, not misuse.
 - An order copies its total, so later price changes do not alter it.
-- `payments.selected_processor_id` and `payment_events.attempt_id` arrive with their tables in Milestone 3.
+- `processors` has no `base_url`. The address depends on where the backend runs (in a container or directly on the Mac), and both share one database, so addresses are settings.
 
 ## Failure and reconciliation
 - **Confirmed no charge:** may retry or fail over, up to a set attempt limit. **Decline or permanent error:** `FAILED`. **Anything else**, including a timeout or bare 5xx: `UNKNOWN`.
