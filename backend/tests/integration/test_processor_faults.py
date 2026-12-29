@@ -1,88 +1,34 @@
-"""Runs the adapter against a real processor, with each fault turned on.
+"""Runs the adapter against a real processor, with each fault turned on."""
 
-The processor is a private copy with its own port and ledger, so the ones started by `make up`
-are not touched.
-"""
-
-import os
-import socket
-import subprocess
-import time
 from collections.abc import AsyncIterator, Iterator
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import httpx
 import pytest
 
 from app.processors.adapter import Charge, ChargeOutcome, HttpProcessorAdapter
+from tests.integration.real_processor import RealProcessor, free_port, running
 
 pytestmark = pytest.mark.integration
 
-PROCESSORS = Path(__file__).parents[3] / "processors"
-ADMIN = {"X-Admin-Token": "test-only-admin-token"}
-
 
 @pytest.fixture(scope="module")
-def processor_url(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"} | {
-        "PROCESSOR_ID": "a",
-        "PROCESSOR_NAME": "Processor A",
-        "PROCESSOR_BASE_LATENCY_MS": "0",
-        "PROCESSOR_MAX_CONCURRENCY": "10",
-        "PROCESSOR_APPROVAL_RATE_DOMESTIC": "100",
-        "PROCESSOR_APPROVAL_RATE_INTERNATIONAL": "100",
-        "PROCESSOR_LEDGER_PATH": str(tmp_path_factory.mktemp("processor") / "ledger.db"),
-        "PROCESSOR_ADMIN_TOKEN": ADMIN["X-Admin-Token"],
-    }
-    command = ["uv", "run", "uvicorn", "app.main:create_app", "--factory", "--port", str(port)]
-    process = subprocess.Popen(
-        [*command, "--log-level", "critical"], cwd=PROCESSORS, env=environment
-    )
-    url = f"http://127.0.0.1:{port}"
-    try:
-        for _ in range(200):
-            try:
-                httpx.get(f"{url}/health", timeout=1)
-                break
-            except httpx.TransportError:
-                assert process.poll() is None, "the processor stopped while starting"
-                time.sleep(0.1)
-        else:
-            pytest.fail("the processor did not start")
-        yield url
-    finally:
-        process.terminate()
-        process.wait(timeout=10)
-
-
-async def set_fault(processor_url: str, fault: dict[str, Any] | None) -> None:
-    """None goes back to normal."""
-    async with httpx.AsyncClient(base_url=processor_url, headers=ADMIN) as client:
-        if fault is None:
-            response = await client.delete("/admin/faults")
-        else:
-            response = await client.post("/admin/faults", json=fault)
-        response.raise_for_status()
+def processor(tmp_path_factory: pytest.TempPathFactory) -> Iterator[RealProcessor]:
+    processor = RealProcessor("a", tmp_path_factory.mktemp("processor"))
+    with running(processor):
+        yield processor
 
 
 @pytest.fixture
-async def adapter(processor_url: str) -> AsyncIterator[HttpProcessorAdapter]:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        closed_port = probe.getsockname()[1]
+async def adapter(processor: RealProcessor) -> AsyncIterator[HttpProcessorAdapter]:
     adapter = HttpProcessorAdapter(
-        {"a": processor_url, "stopped": f"http://127.0.0.1:{closed_port}"},
+        {"a": processor.url, "stopped": f"http://127.0.0.1:{free_port()}"},
         connect_timeout_seconds=1,
         total_timeout_seconds=0.5,
     )
     yield adapter
     await adapter.aclose()
-    await set_fault(processor_url, None)
+    await processor.set_fault(None)
 
 
 def new_charge() -> Charge:
@@ -138,18 +84,18 @@ async def test_normal_charge(adapter: HttpProcessorAdapter) -> None:
 )
 async def test_every_fault(
     adapter: HttpProcessorAdapter,
-    processor_url: str,
+    processor: RealProcessor,
     fault: dict[str, Any],
     outcome: str,
     reason: str | None,
     truth: str | None,
 ) -> None:
-    await set_fault(processor_url, fault)
+    await processor.set_fault(fault)
     charge = new_charge()
     result = await adapter.authorize("a", charge)
     assert (result.outcome, result.reason) == (outcome, reason)
 
-    await set_fault(processor_url, None)
+    await processor.set_fault(None)
     found = await adapter.look_up("a", charge)
     assert (found.outcome if found else None) == truth
 

@@ -26,6 +26,12 @@
 - The unique constraints are the protection; the lookup before them only makes retries cheap. A request that loses the race rolls back and returns the winner's payment.
 - `tests/integration/test_payment_concurrency.py` proves this with 100 simultaneous requests.
 
+## Processor calls
+- The adapter turns every reply into approved, declined, not charged or unknown, so that decision is made in one place. It never retries.
+- The attempt is saved as `DISPATCHING` before the call, and its ID is the key sent to the processor.
+- Until Milestones 4 to 6: the first processor that accepts the card is used, "not charged" ends the payment, and `UNKNOWN` or interrupted payments stay as they are.
+- `tests/integration/test_payments_end_to_end.py` runs real processors under every fault and compares our database with their ledgers.
+
 ## Data model decisions
 - Products and card profiles use short readable IDs. Everything customers create uses UUIDs.
 - `payment_events` uses a counting number, because events saved together share a timestamp. A trigger refuses updates and deletes. The app still logs in as a database administrator, so this prevents mistakes, not misuse.
