@@ -5,6 +5,11 @@ settings in `config/` differ. All behaviour is simulated. It never imports backe
 PayRouteX reaches it over HTTP only.
 
 - `GET /health`: which processor is answering.
+- `POST /authorize`: charge a pretend card. The same `request_key` always returns the first result.
+- `GET /transactions/{request_key}`: what happened to an earlier charge, or 404 if nothing is
+  recorded so far.
+
+Every valid charge is approved for now.
 
 `make up` runs all three in Docker. To run one directly, from `processors/`:
 
