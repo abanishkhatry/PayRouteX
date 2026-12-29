@@ -96,8 +96,39 @@ asyncio.run(main())
 
 async def test_app_opens_its_ledger_on_startup(path: Path) -> None:
     app = create_app(
-        Settings(id="a", name="Processor A", base_latency_ms=0, max_concurrency=1, ledger_path=path)
+        Settings(
+            id="a",
+            name="Processor A",
+            base_latency_ms=0,
+            max_concurrency=1,
+            approval_rate_domestic=100,
+            approval_rate_international=100,
+            ledger_path=path,
+        )
     )
     async with app.router.lifespan_context(app):
         assert await app.state.ledger.find("never-seen") is None
     assert await asyncio.to_thread(path.exists)
+
+
+async def test_older_ledger_keeps_its_entries(tmp_path: Path) -> None:
+    """Ledgers saved before the "reason" column existed must still open."""
+    path = tmp_path / "old.db"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE entries (request_key TEXT PRIMARY KEY, fingerprint TEXT, transaction_id TEXT,"
+        " outcome TEXT, amount_minor INTEGER, currency TEXT, created_at TEXT) STRICT"
+    )
+    connection.execute(
+        "INSERT INTO entries VALUES"
+        " ('old', 'f', 't', 'APPROVED', 500, 'USD', '2026-12-28T00:00:00+00:00')"
+    )
+    connection.commit()
+    connection.close()
+
+    for _ in range(2):  # opening it a second time must work too
+        ledger = await Ledger.open(path)
+        entry = await ledger.find("old")
+        assert entry is not None
+        assert (entry.outcome, entry.reason) == (Outcome.APPROVED, None)
+        await ledger.close()

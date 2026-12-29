@@ -29,6 +29,7 @@ class Entry:
     amount_minor: int
     currency: str
     created_at: datetime
+    reason: str | None  # why a charge was REJECTED
 
 
 class RequestKeyConflictError(Exception):
@@ -43,7 +44,8 @@ CREATE TABLE IF NOT EXISTS entries (
     outcome        TEXT NOT NULL CHECK (outcome IN ('APPROVED', 'DECLINED', 'REJECTED')),
     amount_minor   INTEGER NOT NULL CHECK (amount_minor > 0),
     currency       TEXT NOT NULL,
-    created_at     TEXT NOT NULL
+    created_at     TEXT NOT NULL,
+    reason         TEXT
 ) STRICT
 """
 
@@ -63,10 +65,19 @@ class Ledger:
             # Wait for the disk on every write, so a recorded charge survives a crash.
             await connection.execute("PRAGMA synchronous = FULL")
             await connection.execute(_SCHEMA)
+            await cls._add_missing_reason_column(connection)
         except BaseException:
             await connection.close()
             raise
         return cls(connection)
+
+    @staticmethod
+    async def _add_missing_reason_column(connection: aiosqlite.Connection) -> None:
+        """Ledgers created before "reason" existed get the column and keep their entries."""
+        async with connection.execute("PRAGMA table_info(entries)") as cursor:
+            columns = {row[1] async for row in cursor}
+        if "reason" not in columns:
+            await connection.execute("ALTER TABLE entries ADD COLUMN reason TEXT")
 
     async def close(self) -> None:
         await self._connection.close()
@@ -79,13 +90,15 @@ class Ledger:
         outcome: Outcome,
         amount_minor: int,
         currency: str,
+        reason: str | None = None,
     ) -> Entry:
         """Record an outcome and return the entry that stands for this key.
 
         If the key already has an entry, that one wins and the new outcome is discarded.
         """
         await self._connection.execute(
-            "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (request_key) DO NOTHING",
+            "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (request_key) DO NOTHING",
             (
                 request_key,
                 fingerprint,
@@ -94,6 +107,7 @@ class Ledger:
                 amount_minor,
                 currency,
                 datetime.now(UTC).isoformat(),
+                reason,
             ),
         )
         entry = await self.find(request_key)
@@ -105,7 +119,7 @@ class Ledger:
     async def find(self, request_key: str) -> Entry | None:
         async with self._connection.execute(
             "SELECT request_key, fingerprint, transaction_id, outcome, amount_minor, currency,"
-            " created_at FROM entries WHERE request_key = ?",
+            " created_at, reason FROM entries WHERE request_key = ?",
             (request_key,),
         ) as cursor:
             row = await cursor.fetchone()
@@ -119,4 +133,5 @@ class Ledger:
             amount_minor=row[4],
             currency=row[5],
             created_at=datetime.fromisoformat(row[6]),
+            reason=row[7],
         )

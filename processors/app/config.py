@@ -16,4 +16,7 @@ class Settings(BaseSettings):
     name: str = Field(min_length=1)
     base_latency_ms: int = Field(ge=0)
     max_concurrency: int = Field(ge=1)
+    # Percentages. "Domestic" means a card issued in the US, where the shop is.
+    approval_rate_domestic: int = Field(ge=0, le=100)
+    approval_rate_international: int = Field(ge=0, le=100)
     ledger_path: Path

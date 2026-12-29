@@ -9,7 +9,11 @@ PayRouteX reaches it over HTTP only.
 - `GET /transactions/{request_key}`: what happened to an earlier charge, or 404 if nothing is
   recorded so far.
 
-Every valid charge is approved for now.
+Each processor has its own speed, approval rates and limit on charges at once, set in `config/`.
+
+- Approvals are calculated from the request key, not picked at random, so results can be repeated.
+- A processor slows down as it fills up. When full it answers 503 and records the charge as
+  `REJECTED`, which is final: that key can never be charged later.
 
 `make up` runs all three in Docker. To run one directly, from `processors/`:
 

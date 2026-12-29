@@ -21,16 +21,18 @@ CHARGE: dict[str, Any] = {
 
 
 @asynccontextmanager
-async def running_processor(ledger_path: Path) -> AsyncIterator[AsyncClient]:
-    app = create_app(
-        Settings(
-            id="a",
-            name="Processor A",
-            base_latency_ms=0,
-            max_concurrency=10,
-            ledger_path=ledger_path,
-        )
-    )
+async def running_processor(ledger_path: Path, **changes: Any) -> AsyncIterator[AsyncClient]:
+    values: dict[str, Any] = {
+        "id": "a",
+        "name": "Processor A",
+        "base_latency_ms": 0,
+        "max_concurrency": 10,
+        "approval_rate_domestic": 100,
+        "approval_rate_international": 100,
+        "ledger_path": ledger_path,
+        **changes,
+    }
+    app = create_app(Settings(**values))
     async with (
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
@@ -129,3 +131,61 @@ async def test_invalid_charges_are_refused_and_not_saved(
 ) -> None:
     assert (await client.post("/authorize", json=CHARGE | change)).status_code == 422
     assert count_charges(ledger_path) == 0
+
+
+async def test_a_decline_is_a_normal_answer(ledger_path: Path) -> None:
+    async with running_processor(ledger_path, approval_rate_international=0) as client:
+        response = await client.post("/authorize", json=CHARGE)
+        assert response.status_code == 200
+        assert response.json()["outcome"] == "DECLINED"
+        us_card = CHARGE | {"request_key": "attempt-2", "issuer_country": "US"}
+        assert (await client.post("/authorize", json=us_card)).json()["outcome"] == "APPROVED"
+
+
+async def test_a_full_processor_refuses_the_rest(ledger_path: Path) -> None:
+    async with running_processor(ledger_path, base_latency_ms=300, max_concurrency=3) as client:
+        charges = [CHARGE | {"request_key": f"attempt-{n}"} for n in range(10)]
+        responses = await asyncio.gather(
+            *(client.post("/authorize", json=charge) for charge in charges)
+        )
+        assert sorted(response.status_code for response in responses) == [200] * 3 + [503] * 7
+
+        # The refusal is final, even now that the processor is free again.
+        refused = next(r.json() for r in responses if r.status_code == 503)
+        assert (refused["outcome"], refused["reason"]) == ("REJECTED", "OVERLOADED")
+        again = await client.post(
+            "/authorize", json=CHARGE | {"request_key": refused["request_key"]}
+        )
+        assert (again.status_code, again.json()) == (503, refused)
+
+        # New charges are welcome.
+        new = await client.post("/authorize", json=CHARGE | {"request_key": "later"})
+        assert new.status_code == 200
+
+
+async def test_repeats_do_not_use_up_capacity(ledger_path: Path) -> None:
+    """Repeats of one charge join it, so they cannot fill the processor and get it refused."""
+    async with running_processor(ledger_path, base_latency_ms=100, max_concurrency=1) as client:
+        responses = await asyncio.gather(
+            *(client.post("/authorize", json=CHARGE) for _ in range(20))
+        )
+    assert {response.status_code for response in responses} == {200}
+    assert count_charges(ledger_path) == 1
+
+
+async def test_different_details_during_a_charge_are_refused(ledger_path: Path) -> None:
+    async with running_processor(ledger_path, base_latency_ms=200) as client:
+        first = asyncio.create_task(client.post("/authorize", json=CHARGE))
+        await asyncio.sleep(0.05)
+        changed = await client.post("/authorize", json=CHARGE | {"amount_minor": 501})
+        assert changed.status_code == 409
+        assert (await first).status_code == 200
+
+
+async def test_charge_is_recorded_even_if_the_caller_gives_up(ledger_path: Path) -> None:
+    async with running_processor(ledger_path, base_latency_ms=200) as client:
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await client.post("/authorize", json=CHARGE)
+        assert (await client.get("/transactions/attempt-1")).status_code == 404
+    assert count_charges(ledger_path) == 1
