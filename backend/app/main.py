@@ -11,6 +11,7 @@ from app.core.correlation import CorrelationMiddleware
 from app.core.database import create_engine
 from app.core.health import postgres_check, rabbitmq_check, redis_check
 from app.core.logging import configure_logging
+from app.processors.adapter import HttpProcessorAdapter
 
 
 @asynccontextmanager
@@ -20,6 +21,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Makes a new session for each request; see get_session in core/database.py.
     app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
     redis = Redis.from_url(str(settings.redis_url))
+    processors = HttpProcessorAdapter(
+        settings.processor_urls,
+        connect_timeout_seconds=settings.processor_connect_timeout_seconds,
+        total_timeout_seconds=settings.processor_total_timeout_seconds,
+    )
+    app.state.processors = processors
     app.state.health_checks = {
         "postgres": postgres_check(engine),
         "redis": redis_check(redis),
@@ -28,6 +35,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await processors.aclose()
         await redis.aclose()
         await engine.dispose()
 

@@ -29,6 +29,9 @@ def app() -> FastAPI:
                 "database_url": "postgresql+psycopg://u:p@unused/db",
                 "redis_url": "redis://unused",
                 "rabbitmq_url": "amqp://unused",
+                "processor_a_url": "http://unused",
+                "processor_b_url": "http://unused",
+                "processor_c_url": "http://unused",
                 "health_check_timeout_seconds": 0.05,
             }
         )

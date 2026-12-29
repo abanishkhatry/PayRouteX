@@ -34,7 +34,7 @@
 
 ## Failure and reconciliation
 - **Confirmed no charge:** may retry or fail over, up to a set attempt limit. **Decline or permanent error:** `FAILED`. **Anything else**, including a timeout or bare 5xx: `UNKNOWN`.
-- "No charge" counts only if the processor has recorded it as final for that key. Otherwise a delayed original request could still charge after we fail over.
+- "No charge" counts only if the processor has recorded it as final for that key, or if we never opened a connection and so sent nothing. Otherwise a delayed original request could still charge after we fail over.
 - Reconciliation looks up the original key. If there is no record, it resends to the same processor with the same key.
 - Checks back off and then set `requires_manual_review`; the payment stays unresolved. Open breakers block new payments, not reconciliation.
 - **Redis down:** round robin over eligible processors, with a small in-process concurrency cap. **Postgres down:** no new charges.

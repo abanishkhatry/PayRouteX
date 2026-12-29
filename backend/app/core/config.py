@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import AmqpDsn, Field, PostgresDsn, RedisDsn
+from pydantic import AmqpDsn, Field, HttpUrl, PostgresDsn, RedisDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # finds the main PayRouteX folder by starting at config.py.
@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     database_url: PostgresDsn
     redis_url: RedisDsn
     rabbitmq_url: AmqpDsn
+    processor_a_url: HttpUrl
+    processor_b_url: HttpUrl
+    processor_c_url: HttpUrl
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
@@ -28,6 +31,19 @@ class Settings(BaseSettings):
     database_max_overflow: int = Field(default=5, ge=0)
     database_pool_timeout_seconds: float = Field(default=5.0, gt=0)
     health_check_timeout_seconds: float = Field(default=2.0, gt=0)
+
+    # How long we wait for a processor: to connect, and for the whole exchange.
+    processor_connect_timeout_seconds: float = Field(default=1.0, gt=0)
+    processor_total_timeout_seconds: float = Field(default=3.0, gt=0)
+
+    @property
+    def processor_urls(self) -> dict[str, str]:
+        """Addresses by processor ID, matching the IDs in the processors table."""
+        return {
+            "a": str(self.processor_a_url).rstrip("/"),
+            "b": str(self.processor_b_url).rstrip("/"),
+            "c": str(self.processor_c_url).rstrip("/"),
+        }
 
 
 # @lru_cache means "remember the answer". The first call reads .env;

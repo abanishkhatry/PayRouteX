@@ -24,6 +24,9 @@ x-backend: &backend
     DATABASE_URL: postgresql+psycopg://payroutex:payroutex@postgres:5432/payroutex
     REDIS_URL: redis://redis:6379/0
     RABBITMQ_URL: amqp://payroutex:payroutex@rabbitmq:5672/
+    PROCESSOR_A_URL: http://processor-a:9000
+    PROCESSOR_B_URL: http://processor-b:9000
+    PROCESSOR_C_URL: http://processor-c:9000
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 services:
