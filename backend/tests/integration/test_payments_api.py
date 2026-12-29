@@ -48,8 +48,9 @@ async def test_create_and_read_a_payment(client: AsyncClient) -> None:
     assert payment["order_id"] == order_id
     assert payment["card_profile_id"] == "NP-01"
     assert (payment["amount_minor"], payment["currency"]) == (1000, "USD")
-    assert payment["status"] == "PENDING"
-    assert payment["completed_at"] is None
+    assert payment["status"] == "SUCCEEDED"
+    assert (payment["processor"], payment["attempt_count"]) == ("Processor C", 1)
+    assert payment["completed_at"] is not None
 
     saved = await client.get(response.headers["Location"])
     assert saved.status_code == 200
@@ -57,7 +58,9 @@ async def test_create_and_read_a_payment(client: AsyncClient) -> None:
 
     events = (await client.get(f"/api/v1/payments/{payment['payment_id']}/events")).json()
     assert [(e["event_type"], e["previous_state"], e["new_state"]) for e in events] == [
-        ("PAYMENT_CREATED", None, "PENDING")
+        ("PAYMENT_CREATED", None, "PENDING"),
+        ("STATUS_CHANGED", "PENDING", "PROCESSING"),
+        ("STATUS_CHANGED", "PROCESSING", "SUCCEEDED"),
     ]
     assert events[0]["metadata"] == {}
 
@@ -170,6 +173,8 @@ async def test_losing_a_race(client: AsyncClient, database_engine: Engine, same_
     if same_key:
         assert response.status_code == 200
         assert response.json()["payment_id"] == winner_id
+        # The winner saved the payment but never charged it, so the repeat did.
+        assert response.json()["status"] == "SUCCEEDED"
     else:
         assert response.status_code == 409
         assert response.json()["detail"]["payment_id"] == winner_id

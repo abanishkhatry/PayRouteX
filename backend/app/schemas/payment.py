@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.domain.attempt_state import AttemptStatus
 from app.domain.payment_state import PaymentStatus
 
 
@@ -17,15 +18,15 @@ class PaymentCreate(BaseModel):
 
 
 class PaymentOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    # "validation_alias" is the name to read from the Payment object.
-    payment_id: UUID = Field(validation_alias="id")
+    payment_id: UUID
     order_id: UUID
     card_profile_id: str
     amount_minor: int
     currency: str
     status: PaymentStatus
+    # The name of the processor used, once one has been chosen.
+    processor: str | None
+    attempt_count: int
     failure_code: str | None
     requires_manual_review: bool
     created_at: datetime
@@ -33,10 +34,27 @@ class PaymentOut(BaseModel):
     completed_at: datetime | None
 
 
+class PaymentAttemptOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    # "validation_alias" is the name to read from the database object.
+    attempt_id: UUID = Field(validation_alias="id")
+    attempt_number: int
+    processor_id: str
+    processor_transaction_id: str | None
+    status: AttemptStatus
+    failure_code: str | None
+    failure_category: str | None
+    latency_ms: int | None
+    started_at: datetime
+    completed_at: datetime | None
+
+
 class PaymentEventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    attempt_id: UUID | None
     event_type: str
     previous_state: PaymentStatus | None
     new_state: PaymentStatus

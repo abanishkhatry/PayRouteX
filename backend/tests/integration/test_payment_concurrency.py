@@ -13,7 +13,7 @@ from httpx import AsyncClient, Response
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from app.models import IdempotencyRecord, Payment, PaymentEvent
+from app.models import IdempotencyRecord, Payment, PaymentAttempt, PaymentEvent
 
 pytestmark = pytest.mark.integration
 
@@ -47,18 +47,19 @@ def statuses(responses: list[Response]) -> Counter[int]:
 
 
 def saved_payments(engine: Engine, order_ids: list[str]) -> set[str]:
-    """The payments saved for these orders. Also checks each has one key and one event."""
+    """The payments saved for these orders. Also checks that each was charged once."""
     with Session(engine) as session:
         ids = session.scalars(
             select(Payment.id).where(Payment.order_id.in_([UUID(order) for order in order_ids]))
         ).all()
-        for table in (IdempotencyRecord, PaymentEvent):
+        # The events are: created, processing, succeeded.
+        for table, expected in ((IdempotencyRecord, 1), (PaymentAttempt, 1), (PaymentEvent, 3)):
             rows = session.execute(
                 select(table.payment_id, func.count())
                 .where(table.payment_id.in_(ids))
                 .group_by(table.payment_id)
             ).all()
-            assert {payment_id: count for payment_id, count in rows} == dict.fromkeys(ids, 1)
+            assert {payment_id: count for payment_id, count in rows} == dict.fromkeys(ids, expected)
     return {str(payment_id) for payment_id in ids}
 
 

@@ -3,8 +3,8 @@
 A distributed payment orchestration engine that routes simulated payments across several
 processors, demonstrated through a fictional coffee shop. No real money or card data is involved.
 
-**Status:** orders and payments can be created safely, but no processor charges them yet, so
-payments stay `PENDING`. See the [architecture plan](docs/architecture/overview.md).
+**Status:** payments are charged through one of three simulated processors. Choosing the best
+processor, trying another one, and resolving `UNKNOWN` payments are still to come. See the [architecture plan](docs/architecture/overview.md).
 
 ## Getting started
 

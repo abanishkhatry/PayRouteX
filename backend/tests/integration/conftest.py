@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.main import create_app
+from tests.integration.helpers import PretendProcessors
 
 TEST_DATABASE = "payroutex_test"
 
@@ -45,13 +46,19 @@ def database_engine(alembic_config: Config) -> Iterator[Engine]:
 
 
 @pytest.fixture
-async def client() -> AsyncIterator[AsyncClient]:
-    """Calls the real app, connected to the test database."""
+def processors() -> PretendProcessors:
+    return PretendProcessors()
+
+
+@pytest.fixture
+async def client(processors: PretendProcessors) -> AsyncIterator[AsyncClient]:
+    """Calls the real app, with the test database and pretend processors."""
     app = create_app()
     async with (
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
     ):
+        app.state.processors = processors
         yield client
 
 
