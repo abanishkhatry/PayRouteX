@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 
 from app.config import Settings
 from app.ledger import Entry, Ledger, Outcome, RequestKeyConflictError
@@ -104,6 +105,7 @@ async def test_app_opens_its_ledger_on_startup(path: Path) -> None:
             approval_rate_domestic=100,
             approval_rate_international=100,
             ledger_path=path,
+            admin_token=SecretStr("test-only-admin-token"),
         )
     )
     async with app.router.lifespan_context(app):

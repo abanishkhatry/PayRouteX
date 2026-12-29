@@ -8,14 +8,25 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.types import Receive, Scope, Send
 
 from app.behavior import decide, latency_seconds
 from app.config import Settings
+from app.faults import Fault, FaultMode, Faults
 from app.ledger import Entry, Ledger, Outcome, RequestKeyConflictError
 
 router = APIRouter(tags=["payments"])
 
 OVERLOADED = "OVERLOADED"
+TEMPORARILY_REFUSED = "TEMPORARILY_REFUSED"
+PERMANENTLY_REFUSED = "PERMANENTLY_REFUSED"
+
+# Faults that refuse a new charge, and the reason saved in the ledger.
+REFUSALS = {
+    FaultMode.OVERLOAD: OVERLOADED,
+    FaultMode.TRANSIENT_REJECTION: TEMPORARILY_REFUSED,
+    FaultMode.PERMANENT_REJECTION: PERMANENTLY_REFUSED,
+}
 
 
 class AuthorizeRequest(BaseModel):
@@ -50,28 +61,78 @@ def fingerprint(body: AuthorizeRequest) -> str:
     return hashlib.sha256(details.encode()).hexdigest()
 
 
+class DroppedConnection(Response):
+    """Starts an answer and never finishes it, so the server closes the connection."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        headers = [(b"content-length", b"1")]
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+
+
 @router.post(
     "/authorize",
     response_model=Transaction,
     responses={
+        400: {"model": Transaction, "description": "Refused for good. Not charged"},
         409: {"description": "Request key already used with different details"},
-        503: {"model": Transaction, "description": "Too busy. Not charged, and final for this key"},
+        503: {
+            "model": Transaction,
+            "description": "Refused for now. Not charged, and final for this key",
+        },
     },
 )
-async def authorize(body: AuthorizeRequest, request: Request, response: Response) -> Entry:
+async def authorize(
+    body: AuthorizeRequest, request: Request, response: Response
+) -> Entry | Response:
     """Charge a pretend card. Asking again with the same key returns the first result."""
+    settings: Settings = request.app.state.settings
+    faults: Faults = request.app.state.faults
+    fault = faults.for_charge(settings, body.request_key)
+    mode = fault.mode if fault else None
+
+    _refuse_if_unavailable(fault)
+    if mode is FaultMode.SERVER_ERROR:
+        return Response("Internal Server Error", status.HTTP_500_INTERNAL_SERVER_ERROR)
+    if fault and mode is FaultMode.TIMEOUT:
+        await _wait(request, fault.delay_seconds)
+        return DroppedConnection()
+
     try:
-        entry = await _find_or_charge(body, request)
+        entry = await _find_or_charge(body, request, fault)
     except RequestKeyConflictError:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "This request key was used with different details"
         ) from None
+
+    # From here on the result is in the ledger, whatever the caller sees.
+    if mode is FaultMode.LOST_RESPONSE:
+        return DroppedConnection()
+    if fault and mode is FaultMode.DELAYED_RESPONSE:
+        await _wait(request, fault.delay_seconds)
     if entry.outcome is Outcome.REJECTED:
-        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        response.status_code = (
+            status.HTTP_400_BAD_REQUEST
+            if entry.reason == PERMANENTLY_REFUSED
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+        )
     return entry
 
 
-async def _find_or_charge(body: AuthorizeRequest, request: Request) -> Entry:
+def _refuse_if_unavailable(fault: Fault | None) -> None:
+    if fault and fault.mode is FaultMode.UNAVAILABLE:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Processor unavailable")
+
+
+async def _wait(request: Request, seconds: float) -> None:
+    """Wait, but stop early if the caller hangs up, so abandoned requests do not pile up."""
+    end = asyncio.get_running_loop().time() + seconds
+    while (left := end - asyncio.get_running_loop().time()) > 0:
+        if await request.is_disconnected():
+            return
+        await asyncio.sleep(min(left, 0.1))
+
+
+async def _find_or_charge(body: AuthorizeRequest, request: Request, fault: Fault | None) -> Entry:
     settings: Settings = request.app.state.settings
     ledger: Ledger = request.app.state.ledger
     in_progress: dict[str, asyncio.Task[Entry]] = request.app.state.in_progress
@@ -79,12 +140,21 @@ async def _find_or_charge(body: AuthorizeRequest, request: Request) -> Entry:
     entry = await ledger.find(body.request_key)
     if entry is None:
         task = in_progress.get(body.request_key)
+        if task is None and fault and fault.mode in REFUSALS:
+            return await _record(ledger, body, Outcome.REJECTED, REFUSALS[fault.mode])
         if task is None and len(in_progress) >= settings.max_concurrency:
             # Recorded, so a late copy of this request can never charge after we said no.
             return await _record(ledger, body, Outcome.REJECTED, OVERLOADED)
         if task is None:
             delay = latency_seconds(settings, body.request_key, len(in_progress))
-            task = asyncio.create_task(_charge(settings, ledger, body, delay))
+            if fault and fault.mode is FaultMode.EXTRA_LATENCY:
+                delay += fault.delay_seconds
+            outcome = (
+                Outcome.DECLINED
+                if fault and fault.mode is FaultMode.DECLINE
+                else decide(settings, body.request_key, body.issuer_country)
+            )
+            task = asyncio.create_task(_charge(ledger, body, outcome, delay))
             in_progress[body.request_key] = task
             task.add_done_callback(lambda _: in_progress.pop(body.request_key))
         # A repeat of a charge already in progress waits for that one instead of starting again.
@@ -95,11 +165,9 @@ async def _find_or_charge(body: AuthorizeRequest, request: Request) -> Entry:
     return entry
 
 
-async def _charge(
-    settings: Settings, ledger: Ledger, body: AuthorizeRequest, delay: float
-) -> Entry:
+async def _charge(ledger: Ledger, body: AuthorizeRequest, outcome: Outcome, delay: float) -> Entry:
     await asyncio.sleep(delay)
-    return await _record(ledger, body, decide(settings, body.request_key, body.issuer_country))
+    return await _record(ledger, body, outcome)
 
 
 async def _record(
@@ -122,7 +190,9 @@ async def _record(
     responses={404: {"description": "Nothing recorded for this key so far"}},
 )
 async def get_transaction(request_key: str, request: Request) -> Entry:
-    """What happened to an earlier charge."""
+    """What happened to an earlier charge. Works during every fault except UNAVAILABLE."""
+    faults: Faults = request.app.state.faults
+    _refuse_if_unavailable(faults.for_charge(request.app.state.settings, request_key))
     ledger: Ledger = request.app.state.ledger
     entry = await ledger.find(request_key)
     if entry is None:

@@ -81,6 +81,7 @@ services:
     env_file: ./processors/config/a.env
     environment:
       PROCESSOR_LEDGER_PATH: /data/ledger.db
+      PROCESSOR_ADMIN_TOKEN: ${PROCESSOR_ADMIN_TOKEN:-local-only-admin-token}
     ports:
       - "127.0.0.1:${PROCESSOR_A_PORT:-9001}:9000"
     volumes:
@@ -91,6 +92,7 @@ services:
     env_file: ./processors/config/b.env
     environment:
       PROCESSOR_LEDGER_PATH: /data/ledger.db
+      PROCESSOR_ADMIN_TOKEN: ${PROCESSOR_ADMIN_TOKEN:-local-only-admin-token}
     ports:
       - "127.0.0.1:${PROCESSOR_B_PORT:-9002}:9000"
     volumes:
@@ -101,6 +103,7 @@ services:
     env_file: ./processors/config/c.env
     environment:
       PROCESSOR_LEDGER_PATH: /data/ledger.db
+      PROCESSOR_ADMIN_TOKEN: ${PROCESSOR_ADMIN_TOKEN:-local-only-admin-token}
     ports:
       - "127.0.0.1:${PROCESSOR_C_PORT:-9003}:9000"
     volumes:

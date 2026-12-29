@@ -4,8 +4,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app import health, payments
+from app import admin, health, payments
 from app.config import Settings
+from app.faults import Faults
 from app.ledger import Ledger
 
 
@@ -27,6 +28,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title=settings.name, version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
+    app.state.faults = Faults()
     app.include_router(health.router)
     app.include_router(payments.router)
+    app.include_router(admin.router)
     return app

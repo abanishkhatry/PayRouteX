@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -20,3 +20,5 @@ class Settings(BaseSettings):
     approval_rate_domestic: int = Field(ge=0, le=100)
     approval_rate_international: int = Field(ge=0, le=100)
     ledger_path: Path
+    # Needed to use the /admin endpoints. SecretStr keeps it out of logs.
+    admin_token: SecretStr = Field(min_length=16)

@@ -23,3 +23,28 @@ uv run uvicorn app.main:create_app --factory --env-file config/a.env --port 9001
 
 Each processor records payments in its own SQLite ledger: a Docker volume under Compose, or
 `processors/data/` when run directly. `make reset` deletes the Docker volumes.
+
+## Failing on purpose
+
+These need the header `X-Admin-Token`. Its value comes from `PROCESSOR_ADMIN_TOKEN` in the root
+`.env`, or is `local-only-admin-token` if that is not set.
+
+- `POST /admin/faults`: turn a fault on, for example
+  `{"mode": "LOST_RESPONSE", "percentage": 50, "duration_seconds": 30}`. Only `mode` is required.
+- `DELETE /admin/faults`: go back to normal.
+- `PUT /admin/config`: change speed, limit or approval rates.
+
+| Mode | The caller sees | Ledger |
+|---|---|---|
+| `UNAVAILABLE` | 503 on every request, including lookups | nothing |
+| `TRANSIENT_REJECTION` | 503 | `REJECTED` |
+| `PERMANENT_REJECTION` | 400 | `REJECTED` |
+| `DECLINE` | 200, `DECLINED` | `DECLINED` |
+| `OVERLOAD` | 503 | `REJECTED` |
+| `SERVER_ERROR` | a bare 500 | nothing |
+| `TIMEOUT` | no answer | nothing |
+| `LOST_RESPONSE` | a dropped connection | the real result |
+| `DELAYED_RESPONSE` | the answer, very late | the real result |
+| `EXTRA_LATENCY` | the answer, later than usual | the real result |
+
+One fault can be on at a time, and a restart clears it along with any config changes.
