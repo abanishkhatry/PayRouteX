@@ -17,6 +17,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 TIMED_OUT = "TIMED_OUT"
+COULD_NOT_CONNECT = "COULD_NOT_CONNECT"
 
 
 class ChargeOutcome(StrEnum):
@@ -119,7 +120,7 @@ class HttpProcessorAdapter:
             )
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
             # No connection was opened, so nothing was sent and nothing can have been charged.
-            return _without_reply(ChargeOutcome.NOT_CHARGED, "COULD_NOT_CONNECT", started)
+            return _without_reply(ChargeOutcome.NOT_CHARGED, COULD_NOT_CONNECT, started)
         except (httpx.TimeoutException, TimeoutError):
             return _without_reply(ChargeOutcome.UNKNOWN, TIMED_OUT, started)
         except httpx.RequestError:

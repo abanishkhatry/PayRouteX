@@ -57,6 +57,7 @@
 
 ## Failure and reconciliation
 - **Confirmed no charge:** may retry or fail over, up to a set attempt limit. **Decline or permanent error:** `FAILED`. **Anything else**, including a timeout or bare 5xx: `UNKNOWN`.
+- Only refusals with a reason we know to be temporary may go to another processor (`app/domain/failures.py`). A confirmed refusal with a reason we do not recognise ends the payment: nobody was charged, but we cannot say that trying again would be right.
 - "No charge" counts only if the processor has recorded it as final for that key, or if we never opened a connection and so sent nothing. Otherwise a delayed original request could still charge after we fail over.
 - Reconciliation looks up the original key. If there is no record, it resends to the same processor with the same key.
 - Checks back off and then set `requires_manual_review`; the payment stays unresolved. Open breakers block new payments, not reconciliation.

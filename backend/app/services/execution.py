@@ -21,6 +21,7 @@ from app.domain.attempt_state import (
     ensure_attempt_can_transition,
     is_attempt_final,
 )
+from app.domain.failures import categorize_failure
 from app.domain.payment_state import PaymentStatus, ensure_can_transition, is_final
 from app.domain.routing import (
     PaymentProfile,
@@ -246,7 +247,7 @@ async def _record(session: AsyncSession, claim: _Claim, result: ChargeResult) ->
             status=attempt_status,
             processor_transaction_id=result.transaction_id,
             failure_code=failure_code,
-            failure_category=_failure_category(result),
+            failure_category=categorize_failure(result.outcome, result.reason),
             latency_ms=result.latency_ms,
             response_metadata={"http_status": result.http_status},
             completed_at=func.now() if is_attempt_final(attempt_status) else None,
@@ -270,16 +271,6 @@ async def _record(session: AsyncSession, claim: _Claim, result: ChargeResult) ->
         logger.warning("Ignored a late result %s for payment %s", result.outcome, claim.payment_id)
         return
     await session.commit()
-
-
-def _failure_category(result: ChargeResult) -> str | None:
-    if result.outcome is ChargeOutcome.APPROVED:
-        return None
-    if result.outcome is ChargeOutcome.UNKNOWN:
-        return "AMBIGUOUS"
-    if result.outcome is ChargeOutcome.DECLINED or result.reason == "PERMANENTLY_REFUSED":
-        return "PERMANENT"
-    return "TRANSIENT"
 
 
 async def _change_status(

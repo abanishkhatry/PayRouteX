@@ -78,6 +78,14 @@ async def details(client: AsyncClient, payment: dict[str, Any]) -> tuple[Any, An
             "PERMANENT",
         ),
         (
+            ChargeResult(ChargeOutcome.NOT_CHARGED, 12, reason="SOMETHING_NEW"),
+            "FAILED",
+            "FAILED_NO_CHARGE",
+            "PAYMENT_FAILED",
+            "SOMETHING_NEW",
+            "PERMANENT",
+        ),
+        (
             ChargeResult(ChargeOutcome.UNKNOWN, 12, reason="TIMED_OUT"),
             "UNKNOWN",
             "UNKNOWN",
@@ -86,7 +94,7 @@ async def details(client: AsyncClient, payment: dict[str, Any]) -> tuple[Any, An
             "AMBIGUOUS",
         ),
     ],
-    ids=["approved", "declined", "overloaded", "refused", "unknown"],
+    ids=["approved", "declined", "overloaded", "refused", "new_reason", "unknown"],
 )
 async def test_each_result(
     client: AsyncClient,

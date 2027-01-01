@@ -108,18 +108,18 @@ async def test_100_identical_requests_charge_once(
 
 
 @pytest.mark.parametrize(
-    ("fault", "payment_status", "ledger"),
+    ("fault", "payment_status", "category", "ledger"),
     [
-        ({"mode": "DECLINE"}, "FAILED", "DECLINED"),
-        ({"mode": "OVERLOAD"}, "FAILED", "REJECTED"),
-        ({"mode": "TRANSIENT_REJECTION"}, "FAILED", "REJECTED"),
-        ({"mode": "PERMANENT_REJECTION"}, "FAILED", "REJECTED"),
-        ({"mode": "EXTRA_LATENCY", "delay_ms": 200}, "SUCCEEDED", "APPROVED"),
-        ({"mode": "UNAVAILABLE"}, "UNKNOWN", None),
-        ({"mode": "SERVER_ERROR"}, "UNKNOWN", None),
-        ({"mode": "TIMEOUT"}, "UNKNOWN", None),
-        ({"mode": "DELAYED_RESPONSE"}, "UNKNOWN", "APPROVED"),
-        ({"mode": "LOST_RESPONSE"}, "UNKNOWN", "APPROVED"),
+        ({"mode": "DECLINE"}, "FAILED", "PERMANENT", "DECLINED"),
+        ({"mode": "OVERLOAD"}, "FAILED", "TRANSIENT", "REJECTED"),
+        ({"mode": "TRANSIENT_REJECTION"}, "FAILED", "TRANSIENT", "REJECTED"),
+        ({"mode": "PERMANENT_REJECTION"}, "FAILED", "PERMANENT", "REJECTED"),
+        ({"mode": "EXTRA_LATENCY", "delay_ms": 200}, "SUCCEEDED", None, "APPROVED"),
+        ({"mode": "UNAVAILABLE"}, "UNKNOWN", "AMBIGUOUS", None),
+        ({"mode": "SERVER_ERROR"}, "UNKNOWN", "AMBIGUOUS", None),
+        ({"mode": "TIMEOUT"}, "UNKNOWN", "AMBIGUOUS", None),
+        ({"mode": "DELAYED_RESPONSE"}, "UNKNOWN", "AMBIGUOUS", "APPROVED"),
+        ({"mode": "LOST_RESPONSE"}, "UNKNOWN", "AMBIGUOUS", "APPROVED"),
     ],
     ids=lambda value: value["mode"] if isinstance(value, dict) else "",
 )
@@ -129,6 +129,7 @@ async def test_every_fault(
     database_engine: Engine,
     fault: dict[str, Any],
     payment_status: str,
+    category: str | None,
     ledger: str | None,
 ) -> None:
     await real["c"].set_fault(fault)
@@ -141,6 +142,7 @@ async def test_every_fault(
     assert (await pay(client, request)).json() == payment
     attempts = (await client.get(f"/api/v1/payments/{payment['payment_id']}/attempts")).json()
     assert len(attempts) == 1
+    assert attempts[0]["failure_category"] == category
     assert real["c"].ledger().get(attempts[0]["attempt_id"]) == ledger
     check_against_ledgers(database_engine, real.values(), [payment["payment_id"]])
 
