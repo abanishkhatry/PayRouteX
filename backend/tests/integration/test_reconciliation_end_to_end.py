@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import payment_tools
 from app.main import create_app
 from app.models import ReconciliationJob
-from app.services.reconciliation import reconcile
+from app.services.reconciliation import ReconciliationRules, reconcile
 from tests.integration.end_to_end import app_using, check_against_ledgers, new_request, pay
 from tests.integration.real_processor import RealProcessor, running
 
@@ -61,9 +61,7 @@ async def reconcile_all(app: FastAPI, engine: Engine, payment_ids: list[str]) ->
     async def worker() -> None:
         for job_id in job_ids:
             async with app.state.sessions() as session:
-                await reconcile(
-                    session, payment_tools(app.state), job_id, late_charge_limit_seconds=600
-                )
+                await reconcile(session, payment_tools(app.state), job_id, ReconciliationRules())
 
     await asyncio.gather(*(worker() for _ in range(3)))
 

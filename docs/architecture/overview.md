@@ -46,7 +46,7 @@
 - `payment.reconciliation` is a durable quorum queue. A message handed out 5 times without being finished moves to `payment.reconciliation.dead`. That says nothing about the payment: its job is still in Postgres.
 - The `reconciler` container receives them, up to 10 at once, and tells RabbitMQ "done" only after the result is saved. Repeats are harmless: the job in Postgres decides whether there is anything to do. When asked to stop, it finishes what it started.
 - If handling fails, for example because Postgres is down, the message goes back after 1 second, then 2, 4 and so on. A message that cannot be understood goes straight to the dead queue.
-- Still missing: nothing sends a new message when a job needs another check, or when a worker crashed and the job's lease has to run out first.
+- Still missing: nothing sends a new message when a worker crashed and its job's lease has to run out first.
 - Only `app/messaging/rabbitmq.py` knows about RabbitMQ.
 
 ## Routing
@@ -97,7 +97,8 @@
 - `app/services/reconciliation.py` works on one job: claim it (job `RUNNING` with a lease, payment `RECONCILING`), look up the original key at the original processor with no transaction open, then save the answer. The payment's version guards that last step, so a worker that lost its job changes nothing.
 - If the processor has no record, the charge is sent again to the same processor with the same key, but only within `LATE_CHARGE_LIMIT_SECONDS` (10 minutes) of the original attempt. The same limit applies to trying another processor after a confirmed "not charged". After that, we only look.
 - If the resend cannot connect, that proves nothing about the original request, so the payment stays unclear.
-- Checks back off and then set `requires_manual_review`; the payment stays unresolved. Open breakers block new payments, not reconciliation.
+- Without an answer, the next check waits 30 seconds, then twice as long each time, up to 15 minutes, varying by 10%. The message for it is saved with the job and has a `send_after` time, so all waiting happens in Postgres.
+- After 9 checks (about an hour) the job becomes `MANUAL_REVIEW` and the payment gets `requires_manual_review`, but stays `UNKNOWN`, because we still do not know. An operator can ask for more checks (`/api/v1/admin/reconciliation`), but nobody can declare a payment paid or failed by hand. Open breakers block new payments, not reconciliation.
 - **Redis down:** round robin over eligible processors, with a small in-process concurrency cap. **Postgres down:** no new charges.
 
 ## Changes to the spec (please confirm)

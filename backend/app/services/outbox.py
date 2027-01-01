@@ -29,8 +29,8 @@ async def send_waiting_messages(
     events = (
         await session.scalars(
             select(OutboxEvent)
-            .where(OutboxEvent.published_at.is_(None))
-            .order_by(OutboxEvent.publish_attempts, OutboxEvent.created_at)
+            .where(OutboxEvent.published_at.is_(None), OutboxEvent.send_after <= func.now())
+            .order_by(OutboxEvent.publish_attempts, OutboxEvent.send_after)
             .limit(limit)
             .with_for_update(skip_locked=True)
         )

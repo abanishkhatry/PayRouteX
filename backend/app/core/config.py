@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     # another processor, only this long after the original attempt. Nobody wants to be charged for
     # yesterday's coffee.
     late_charge_limit_seconds: float = Field(default=600, ge=0)
+    # While there is no answer: ReconciliationRules in services/reconciliation.py explains these.
+    reconciliation_first_wait_seconds: float = Field(default=30, gt=0)
+    reconciliation_longest_wait_seconds: float = Field(default=900, gt=0)
+    reconciliation_max_checks: int = Field(default=9, ge=1)
 
     # How often the publisher looks for messages to send, and how long it waits for RabbitMQ.
     outbox_poll_seconds: float = Field(default=1, gt=0)

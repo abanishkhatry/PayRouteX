@@ -78,7 +78,7 @@ class OutboxEvent(Base):
         # For finding the messages that are not sent yet.
         Index(
             "ix_outbox_events_unpublished",
-            "created_at",
+            "send_after",
             postgresql_where=text("published_at IS NULL"),
         ),
     )
@@ -90,5 +90,7 @@ class OutboxEvent(Base):
     # Only IDs. Whoever receives it reads the rest from Postgres, so it cannot be out of date.
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Later than created_at if the work is not due yet.
+    send_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     publish_attempts: Mapped[int] = mapped_column(default=0)

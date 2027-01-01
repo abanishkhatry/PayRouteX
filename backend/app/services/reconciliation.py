@@ -12,6 +12,7 @@ app/workers/reconciler.py runs this.
 """
 
 import logging
+import random
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import UUID
@@ -25,12 +26,29 @@ from app.models import CardProfile, JobStatus, Payment, PaymentAttempt, Reconcil
 from app.processors.adapter import COULD_NOT_CONNECT, ChargeOutcome, ChargeResult
 from app.services.execution import Claim, PaymentTools, call_processors, save_result
 from app.services.leases import LEASE_EXPIRED, LeaseTerms
-from app.services.payment_status import change_payment_status
+from app.services.payment_status import change_payment_status, tell_workers
 
 logger = logging.getLogger(__name__)
 
 NO_RECORD = "NO_RECORD"
-RETRY_SECONDS = 30
+
+
+@dataclass(frozen=True)
+class ReconciliationRules:
+    # We may charge only this long after the original attempt.
+    late_charge_limit_seconds: float = 600
+    # After each check without an answer we wait twice as long, up to the longest wait.
+    first_wait_seconds: float = 30
+    longest_wait_seconds: float = 900
+    # After this many checks, a person must look.
+    max_checks: int = 9
+
+    def wait_seconds(self, checks: int) -> float:
+        """How long to wait after this many checks. Varies by 10%, so that payments that became
+        unclear together do not all ask at the same moment."""
+        wait = min(self.first_wait_seconds * 2 ** (checks - 1), self.longest_wait_seconds)
+        return wait * random.uniform(0.9, 1.1)
+
 
 _IS_DUE = or_(
     and_(
@@ -49,20 +67,21 @@ _IS_DUE = or_(
 class _ClaimedJob:
     id: UUID
     claim: Claim
+    checks_before: int
     # Whether it is still soon enough to charge the customer.
     may_charge: bool
 
 
 async def reconcile(
-    session: AsyncSession, tools: PaymentTools, job_id: UUID, *, late_charge_limit_seconds: float
+    session: AsyncSession, tools: PaymentTools, job_id: UUID, rules: ReconciliationRules
 ) -> bool:
     """Returns False if there is nothing to do now, for example because someone else has the job."""
-    job = await _claim_job(session, tools.lease, job_id, late_charge_limit_seconds)
+    job = await _claim_job(session, tools.lease, job_id, rules)
     if job is None:
         return False
     result = await _find_out(tools, job)
     if result.outcome is ChargeOutcome.UNKNOWN:
-        await _ask_again_later(session, job, result.reason)
+        await _ask_again_later(session, job, result.reason, rules)
         return True
     next_claim = await save_result(session, tools, job.claim, result, may_charge=job.may_charge)
     await call_processors(session, tools, next_claim)
@@ -70,7 +89,7 @@ async def reconcile(
 
 
 async def _claim_job(
-    session: AsyncSession, lease: LeaseTerms, job_id: UUID, late_charge_limit_seconds: float
+    session: AsyncSession, lease: LeaseTerms, job_id: UUID, rules: ReconciliationRules
 ) -> _ClaimedJob | None:
     # The payment is locked before the job, as everywhere else. With different orders, two workers
     # could each hold what the other one needs.
@@ -98,15 +117,32 @@ async def _claim_job(
     version = payment.version
     if job.status == JobStatus.RUNNING:
         # Ends the other worker's claim. Its answer, if it ever comes, no longer fits the version.
+        give_up = job.retry_count + 1 >= rules.max_checks
         if not await _change(
-            session, payment, job, version, PaymentStatus.RECONCILING, PaymentStatus.UNKNOWN
+            session,
+            payment,
+            job,
+            version,
+            PaymentStatus.RECONCILING,
+            PaymentStatus.UNKNOWN,
+            requires_manual_review=give_up,
         ):
             return None
         version += 1
         job.retry_count += 1
         job.last_error = LEASE_EXPIRED
+        if give_up:
+            # Perhaps this job is what makes the workers crash.
+            await _ask_a_person(session, job)
+            return None
     if not await _change(
-        session, payment, job, version, PaymentStatus.UNKNOWN, PaymentStatus.RECONCILING
+        session,
+        payment,
+        job,
+        version,
+        PaymentStatus.UNKNOWN,
+        PaymentStatus.RECONCILING,
+        requires_manual_review=False,
     ):
         return None
     job.status = JobStatus.RUNNING
@@ -119,7 +155,7 @@ async def _claim_job(
                 PaymentAttempt.id,
                 PaymentAttempt.processor_id,
                 PaymentAttempt.started_at
-                >= func.now() - timedelta(seconds=late_charge_limit_seconds),
+                >= func.now() - timedelta(seconds=rules.late_charge_limit_seconds),
             )
             .where(PaymentAttempt.payment_id == payment.id)
             .order_by(PaymentAttempt.attempt_number)
@@ -128,6 +164,7 @@ async def _claim_job(
     card = await session.get_one(CardProfile, payment.card_profile_id)
     claimed = _ClaimedJob(
         id=job.id,
+        checks_before=job.retry_count,
         claim=Claim(
             payment_id=payment.id,
             order_id=payment.order_id,
@@ -156,6 +193,8 @@ async def _change(
     version: int,
     current: PaymentStatus,
     new: PaymentStatus,
+    *,
+    requires_manual_review: bool,
 ) -> bool:
     details = {"job_id": str(job.id)}
     if new is PaymentStatus.UNKNOWN:
@@ -169,6 +208,7 @@ async def _change(
         new=new,
         attempt_id=job.attempt_id,
         details=details,
+        requires_manual_review=requires_manual_review,
     )
     if not changed:
         logger.error("Job %s does not match its payment", job.id)
@@ -193,26 +233,69 @@ async def _find_out(tools: PaymentTools, job: _ClaimedJob) -> ChargeResult:
     return result
 
 
-async def _ask_again_later(session: AsyncSession, job: _ClaimedJob, reason: str | None) -> None:
+async def _ask_again_later(
+    session: AsyncSession, job: _ClaimedJob, reason: str | None, rules: ReconciliationRules
+) -> None:
     claim = job.claim
+    checks = job.checks_before + 1
+    give_up = checks >= rules.max_checks
     changed = await change_payment_status(
         session,
         payment_id=claim.payment_id,
         order_id=claim.order_id,
         version=claim.version,
         current=PaymentStatus.RECONCILING,
+        # Also when we give up: we still do not know whether the customer was charged.
         new=PaymentStatus.UNKNOWN,
         attempt_id=claim.attempt_id,
         details={"processor_id": claim.processor_id, "reason": reason, "job_id": str(job.id)},
+        requires_manual_review=give_up,
     )
     if not changed:
         await session.rollback()
         logger.warning("Ignored a late check of payment %s", claim.payment_id)
         return
     saved = await session.get_one(ReconciliationJob, job.id, populate_existing=True)
-    saved.status = JobStatus.PENDING
-    saved.retry_count += 1
+    saved.retry_count = checks
     saved.last_error = reason
-    saved.next_attempt_at = func.now() + timedelta(seconds=RETRY_SECONDS)
+    if give_up:
+        await _ask_a_person(session, saved)
+        return
+    wait_seconds = rules.wait_seconds(checks)
+    saved.status = JobStatus.PENDING
+    saved.next_attempt_at = func.now() + timedelta(seconds=wait_seconds)
     saved.lease_owner = saved.lease_expires_at = None
+    tell_workers(session, claim.payment_id, job.id, wait_seconds=wait_seconds)
     await session.commit()
+
+
+async def _ask_a_person(session: AsyncSession, job: ReconciliationJob) -> None:
+    job_id, checks = job.id, job.retry_count
+    job.status = JobStatus.MANUAL_REVIEW
+    job.lease_owner = job.lease_expires_at = None
+    await session.commit()
+    logger.error("Job %s has no answer after %s checks, so a person must look", job_id, checks)
+
+
+class JobNotFoundError(Exception):
+    pass
+
+
+class JobNotWaitingError(Exception):
+    """It is settled, or a worker is checking it now."""
+
+
+async def check_again_now(session: AsyncSession, job_id: UUID) -> ReconciliationJob:
+    """For a person who knows that the processor is back. Starts counting the checks again."""
+    job = await session.get(ReconciliationJob, job_id, with_for_update=True)
+    if job is None:
+        raise JobNotFoundError
+    if job.status not in (JobStatus.PENDING, JobStatus.MANUAL_REVIEW):
+        raise JobNotWaitingError
+    job.status = JobStatus.PENDING
+    job.retry_count = 0
+    job.next_attempt_at = func.now()
+    tell_workers(session, job.payment_id, job.id)
+    await session.commit()
+    await session.refresh(job)
+    return job

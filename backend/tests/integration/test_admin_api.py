@@ -39,6 +39,8 @@ async def pay(client: AsyncClient) -> dict[str, Any]:
         ("PUT", POLICY),
         ("GET", "/api/v1/admin/processors"),
         ("GET", "/api/v1/admin/processors/a/metrics"),
+        ("GET", "/api/v1/admin/reconciliation"),
+        ("POST", "/api/v1/admin/reconciliation/5b9a1b7e-0000-4000-8000-000000000000/retry"),
     ],
 )
 async def test_nothing_works_without_the_token(

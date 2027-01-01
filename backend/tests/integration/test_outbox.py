@@ -3,12 +3,13 @@
 import asyncio
 from collections import Counter
 from collections.abc import Mapping
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 from aio_pika.abc import AbstractChannel, AbstractQueue
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from sqlalchemy.orm import Session
 
@@ -179,3 +180,27 @@ async def test_message_handed_out_too_often_goes_to_the_dead_queue(
         while not (found := await arrived(dead)):  # noqa: ASYNC110
             await asyncio.sleep(0.05)
     assert [message["message_id"] for message in found] == [str(id)]
+
+
+async def test_message_waits_until_its_time(
+    database_engine: Engine, async_engine: AsyncEngine, queue_name: str
+) -> None:
+    later, now = save_messages(database_engine, 2)
+
+    def change(seconds: float) -> None:
+        with Session(database_engine) as session:
+            session.execute(
+                update(OutboxEvent)
+                .where(OutboxEvent.id == later)
+                .values(send_after=func.now() + timedelta(seconds=seconds))
+            )
+            session.commit()
+
+    change(60)
+    broker = Scripted()
+    assert await send(async_engine, broker) == 1
+    assert broker.received == [str(now)]
+    assert state(database_engine, [later]) == [(False, 0)]
+    change(0)
+    assert await send(async_engine, broker) == 1
+    assert broker.received == [str(now), str(later)]

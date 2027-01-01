@@ -22,6 +22,7 @@ from app.messaging.rabbitmq import RabbitMQReceiver, RabbitMQSender
 from app.models import ReconciliationJob
 from app.processors.adapter import ChargeOutcome, ChargeResult
 from app.services.outbox import send_waiting_messages
+from app.services.reconciliation import ReconciliationRules
 from app.startup import Resources
 from app.workers.reconciler import job_handler
 from tests.integration.helpers import PretendProcessors
@@ -70,7 +71,7 @@ def handle(app: FastAPI, async_engine: AsyncEngine) -> MessageHandler:
         redis=None,  # type: ignore[arg-type]
         tools=payment_tools(app.state),
     )
-    return job_handler(resources, late_charge_limit_seconds=600)
+    return job_handler(resources, ReconciliationRules())
 
 
 async def unclear_payment(client: AsyncClient, processors: PretendProcessors) -> UUID:

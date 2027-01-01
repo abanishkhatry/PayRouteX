@@ -169,4 +169,6 @@ def _check_history(session: Session, payment: Payment, attempts: Sequence[Paymen
         .where(OutboxEvent.aggregate_id == payment.id)
         .order_by(OutboxEvent.created_at)
     ).all()
-    assert messages == [{"job_id": str(job.id)} for job in jobs]
+    # One when it became unclear, and one for each further check.
+    assert {message["job_id"] for message in messages} == {str(job.id) for job in jobs}
+    assert len(messages) >= len(jobs)

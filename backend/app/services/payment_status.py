@@ -4,6 +4,7 @@ A payment that becomes UNKNOWN also gets a follow-up job here, so none can be fo
 job is closed here when we know what happened.
 """
 
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -96,11 +97,19 @@ async def change_payment_status(
 def _request_reconciliation(session: AsyncSession, payment_id: UUID, attempt_id: UUID) -> None:
     job_id = uuid4()
     session.add(ReconciliationJob(id=job_id, payment_id=payment_id, attempt_id=attempt_id))
+    tell_workers(session, payment_id, job_id)
+
+
+def tell_workers(
+    session: AsyncSession, payment_id: UUID, job_id: UUID, *, wait_seconds: float = 0
+) -> None:
+    """Save a message that a job needs a check. Does not commit."""
     session.add(
         OutboxEvent(
             aggregate_id=payment_id,
             event_type=RECONCILIATION_REQUESTED,
             payload={"job_id": str(job_id)},
+            send_after=func.now() + timedelta(seconds=wait_seconds),
         )
     )
 

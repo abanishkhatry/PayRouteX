@@ -12,10 +12,10 @@ from sqlalchemy import Engine, func, select, update
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import payment_tools
-from app.models import PaymentAttempt, ReconciliationJob
+from app.models import OutboxEvent, PaymentAttempt, ReconciliationJob
 from app.processors.adapter import ChargeOutcome, ChargeResult
-from app.services.reconciliation import reconcile
-from tests.integration.helpers import PretendProcessors
+from app.services.reconciliation import ReconciliationRules, reconcile
+from tests.integration.helpers import ADMIN, PretendProcessors
 
 pytestmark = pytest.mark.integration
 
@@ -55,14 +55,14 @@ class Unclear:
     async def states(self) -> list[str]:
         return [event["new_state"] for event in await self.get("/events")]
 
-    async def reconcile(self, limit: float = 600) -> bool:
+    async def reconcile(self, **changes: Any) -> bool:
         """What a worker will do with a job."""
         async with self.app.state.sessions() as session:
             return await reconcile(
                 session,
                 payment_tools(self.app.state),
                 self.job_id,
-                late_charge_limit_seconds=limit,
+                ReconciliationRules(**changes),
             )
 
     def change(self, statement: Any) -> None:
@@ -362,3 +362,110 @@ async def test_late_worker_changes_nothing(
     assert (payment["status"], payment["attempt_count"]) == ("SUCCEEDED", 1)
     assert unclear.job().status == "RESOLVED"
     assert len(processors.calls) == 1
+
+
+def waiting_messages(unclear: Unclear) -> list[tuple[dict[str, str], float]]:
+    """What each message says, and how many seconds it still has to wait."""
+    with Session(unclear.engine) as session:
+        rows = session.execute(
+            select(
+                OutboxEvent.payload,
+                func.extract("epoch", OutboxEvent.send_after - func.now()),
+            )
+            .where(OutboxEvent.aggregate_id == unclear.id)
+            .order_by(OutboxEvent.created_at)
+        ).all()
+    return [(payload, float(seconds)) for payload, seconds in rows]
+
+
+async def test_waits_longer_each_time_and_then_asks_a_person(
+    unclear: Unclear, processors: PretendProcessors
+) -> None:
+    processors.recorded = LOOK_UP_FAILED
+    for check, wait in enumerate([30, 60, 120, 240, 480, 900, 900, 900], start=1):
+        assert await unclear.reconcile()
+        job = unclear.job()
+        assert (job.status, job.retry_count) == ("PENDING", check)
+        assert not (await unclear.get())["requires_manual_review"]
+        message, seconds = waiting_messages(unclear)[-1]
+        assert message == {"job_id": str(unclear.job_id)}
+        assert wait * 0.9 - 5 < seconds <= wait * 1.1
+        unclear.make_due()
+
+    assert await unclear.reconcile()
+    job = unclear.job()
+    assert (job.status, job.retry_count, job.lease_owner) == ("MANUAL_REVIEW", 9, None)
+    payment = await unclear.get()
+    # Never FAILED, because we still do not know.
+    assert (payment["status"], payment["requires_manual_review"]) == ("UNKNOWN", True)
+    order = await unclear.client.get(f"/api/v1/orders/{unclear.order_id}")
+    assert order.json()["status"] == "PENDING_PAYMENT"
+    # The first message, and one for each of the 8 waits. Nothing more happens by itself.
+    assert len(waiting_messages(unclear)) == 9
+    unclear.make_due()
+    assert not await unclear.reconcile()
+
+
+async def test_job_that_keeps_crashing_workers_ends_with_a_person(
+    unclear: Unclear, processors: PretendProcessors
+) -> None:
+    async def crash() -> None:
+        raise SystemError("power cut")
+
+    processors.during_look_up = crash
+    for _ in range(3):
+        with pytest.raises(SystemError):
+            await unclear.reconcile(max_checks=3)
+        unclear.let_lease_expire()
+    assert not await unclear.reconcile(max_checks=3)
+    job = unclear.job()
+    assert (job.status, job.retry_count, job.last_error) == ("MANUAL_REVIEW", 3, "LEASE_EXPIRED")
+    payment = await unclear.get()
+    assert (payment["status"], payment["requires_manual_review"]) == ("UNKNOWN", True)
+    assert len(processors.look_ups) == 3
+
+
+async def test_a_person_starts_it_again(unclear: Unclear, processors: PretendProcessors) -> None:
+    url = "/api/v1/admin/reconciliation"
+    processors.recorded = LOOK_UP_FAILED
+    await unclear.reconcile(max_checks=1)
+
+    async def listed(status: str) -> list[dict[str, Any]]:
+        response = await unclear.client.get(url, headers=ADMIN, params={"status": status})
+        return [job for job in response.json() if job["id"] == str(unclear.job_id)]
+
+    [job] = await listed("MANUAL_REVIEW")
+    assert (job["payment_id"], job["last_error"]) == (str(unclear.id), "LOOK_UP_FAILED")
+    assert await listed("RESOLVED") == []
+
+    retry = f"{url}/{unclear.job_id}/retry"
+    response = await unclear.client.post(retry, headers=ADMIN)
+    assert response.status_code == 202
+    assert (response.json()["status"], response.json()["retry_count"]) == ("PENDING", 0)
+    assert waiting_messages(unclear)[-1][1] <= 0
+
+    processors.recorded = APPROVED
+    assert await unclear.reconcile()
+    payment = await unclear.get()
+    assert (payment["status"], payment["requires_manual_review"]) == ("SUCCEEDED", False)
+    assert len(await listed("RESOLVED")) == 1
+    # It is settled, so there is nothing left to start.
+    assert (await unclear.client.post(retry, headers=ADMIN)).status_code == 409
+    missing = await unclear.client.post(f"{url}/{uuid4()}/retry", headers=ADMIN)
+    assert missing.status_code == 404
+
+
+async def test_a_person_cannot_interrupt_a_running_check(
+    unclear: Unclear, processors: PretendProcessors
+) -> None:
+    answers = []
+
+    async def press_retry() -> None:
+        url = f"/api/v1/admin/reconciliation/{unclear.job_id}/retry"
+        answers.append((await unclear.client.post(url, headers=ADMIN)).status_code)
+
+    processors.during_look_up = press_retry
+    processors.recorded = APPROVED
+    assert await unclear.reconcile()
+    assert answers == [409]
+    assert unclear.job().status == "RESOLVED"

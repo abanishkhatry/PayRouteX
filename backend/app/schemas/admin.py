@@ -1,9 +1,11 @@
 from datetime import datetime
 from typing import Annotated, Self
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.routing import RoutingPolicy
+from app.models import JobStatus
 from app.services.circuit_breaker import BreakerState
 
 Weight = Annotated[float, Field(ge=0, le=1)]
@@ -55,6 +57,24 @@ class ProcessorOut(BaseModel):
     base_fee_minor: int
     percentage_fee: float
     max_concurrency: int
+
+
+class ReconciliationJobOut(BaseModel):
+    """The investigation of one unclear attempt."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    payment_id: UUID
+    attempt_id: UUID
+    status: JobStatus
+    # How many checks gave no answer, and why the last one did not.
+    retry_count: int
+    last_error: str | None
+    # Only meaningful while the status is PENDING.
+    next_attempt_at: datetime
+    created_at: datetime
+    updated_at: datetime
 
 
 class ProcessorMetricsOut(BaseModel):
