@@ -1,15 +1,27 @@
-"""The one place that changes a payment's status, with its order and its history."""
+"""The one place that changes a payment's status, with its order and its history.
+
+A payment that becomes UNKNOWN also gets a follow-up job here, so none can be forgotten.
+"""
 
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.payment_state import PaymentStatus, ensure_can_transition, is_final
-from app.models import Order, OrderStatus, Payment, PaymentAttempt, PaymentEvent
+from app.models import (
+    Order,
+    OrderStatus,
+    OutboxEvent,
+    Payment,
+    PaymentAttempt,
+    PaymentEvent,
+    ReconciliationJob,
+)
 
 STATUS_CHANGED = "STATUS_CHANGED"
+RECONCILIATION_REQUESTED = "RECONCILIATION_REQUESTED"
 
 _ORDER_STATUS = {
     PaymentStatus.SUCCEEDED: OrderStatus.PAID,
@@ -68,5 +80,22 @@ async def change_payment_status(
             details=details,
         )
     )
+    # Later, a check without an answer goes from RECONCILING back to UNKNOWN. It has a job already.
+    if current is PaymentStatus.PROCESSING and new is PaymentStatus.UNKNOWN:
+        if attempt_id is None:
+            raise ValueError("An UNKNOWN payment needs the attempt to ask about")
+        _request_reconciliation(session, payment_id, attempt_id)
     await session.flush()
     return True
+
+
+def _request_reconciliation(session: AsyncSession, payment_id: UUID, attempt_id: UUID) -> None:
+    job_id = uuid4()
+    session.add(ReconciliationJob(id=job_id, payment_id=payment_id, attempt_id=attempt_id))
+    session.add(
+        OutboxEvent(
+            aggregate_id=payment_id,
+            event_type=RECONCILIATION_REQUESTED,
+            payload={"job_id": str(job_id)},
+        )
+    )

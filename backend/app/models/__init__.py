@@ -11,19 +11,23 @@ from app.models.payment import (
     RoutingDecision,
 )
 from app.models.processor import Processor
+from app.models.recovery import JobStatus, OutboxEvent, ReconciliationJob
 from app.models.routing import RoutingSettings
 
 __all__ = [
     "Base",
     "CardProfile",
     "IdempotencyRecord",
+    "JobStatus",
     "Order",
     "OrderStatus",
+    "OutboxEvent",
     "Payment",
     "PaymentAttempt",
     "PaymentEvent",
     "Processor",
     "Product",
+    "ReconciliationJob",
     "RoutingDecision",
     "RoutingSettings",
 ]

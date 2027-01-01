@@ -12,7 +12,15 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from app.main import create_app
-from app.models import Order, Payment, PaymentAttempt, PaymentEvent, RoutingDecision
+from app.models import (
+    Order,
+    OutboxEvent,
+    Payment,
+    PaymentAttempt,
+    PaymentEvent,
+    ReconciliationJob,
+    RoutingDecision,
+)
 from app.processors.adapter import HttpProcessorAdapter
 from app.services.circuit_breaker import BreakerRules, CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
@@ -141,3 +149,14 @@ def _check_history(session: Session, payment: Payment, attempts: Sequence[Paymen
     order = session.get_one(Order, payment.order_id)
     expected = {"SUCCEEDED": "PAID", "FAILED": "PAYMENT_FAILED", "UNKNOWN": "PENDING_PAYMENT"}
     assert order.status == expected[payment.status]
+
+    # Someone will find out what happened to an unclear attempt. Nothing else needs that.
+    unclear = [attempt.id for attempt in attempts if attempt.status == "UNKNOWN"]
+    jobs = session.scalars(
+        select(ReconciliationJob).where(ReconciliationJob.payment_id == payment.id)
+    ).all()
+    assert [job.attempt_id for job in jobs] == unclear
+    messages = session.scalars(
+        select(OutboxEvent.payload).where(OutboxEvent.aggregate_id == payment.id)
+    ).all()
+    assert messages == [{"job_id": str(job.id)} for job in jobs]

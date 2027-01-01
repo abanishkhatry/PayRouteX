@@ -31,7 +31,7 @@
 - The attempt is saved as `DISPATCHING` before the call, and its ID is the key sent to the processor.
 - **Failover:** after a refusal that may be retried, the refusal, the new routing decision and the next attempt are saved in one transaction, and then the next processor is called. Each processor is asked at most once per payment, and at most `MAX_PAYMENT_ATTEMPTS` (3) are asked. The payment stays `PROCESSING`.
 - Nothing follows an unclear result. If our code tried anyway, the partial unique index would refuse the second attempt before anyone is called.
-- Until Milestone 6: `UNKNOWN` or interrupted payments stay as they are.
+- Until the workers exist (Milestone 6): `UNKNOWN` or interrupted payments stay as they are.
 - `tests/integration/test_payments_end_to_end.py` runs real processors under every fault and compares our database with their ledgers.
 
 ## Leases
@@ -82,6 +82,8 @@
 ## Failure and reconciliation
 - **Confirmed no charge:** may retry or fail over, up to a set attempt limit. **Decline or permanent error:** `FAILED`. **Anything else**, including a timeout or bare 5xx: `UNKNOWN`.
 - Only refusals with a reason we know to be temporary may go to another processor (`app/domain/failures.py`). A confirmed refusal with a reason we do not recognise ends the payment: nobody was charged, but we cannot say that trying again would be right.
+- A payment that becomes `UNKNOWN` gets a row in `reconciliation_jobs` and a message in `outbox_events`, in the same transaction. `payment_status.py` is the only place that changes a status, so neither an unclear answer nor an expired lease can skip this. Each attempt can have only one job.
+- The job says whether the payment has been settled. The message only says that workers must be told, and contains nothing but the job's ID.
 - "No charge" counts only if the processor has recorded it as final for that key, or if we never opened a connection and so sent nothing. Otherwise a delayed original request could still charge after we fail over.
 - Reconciliation looks up the original key. If there is no record, it resends to the same processor with the same key.
 - Checks back off and then set `requires_manual_review`; the payment stays unresolved. Open breakers block new payments, not reconciliation.
