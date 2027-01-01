@@ -16,6 +16,8 @@ from typing import Literal, Protocol
 import httpx
 from pydantic import BaseModel, Field, ValidationError
 
+TIMED_OUT = "TIMED_OUT"
+
 
 class ChargeOutcome(StrEnum):
     APPROVED = "APPROVED"
@@ -119,7 +121,7 @@ class HttpProcessorAdapter:
             # No connection was opened, so nothing was sent and nothing can have been charged.
             return _without_reply(ChargeOutcome.NOT_CHARGED, "COULD_NOT_CONNECT", started)
         except (httpx.TimeoutException, TimeoutError):
-            return _without_reply(ChargeOutcome.UNKNOWN, "TIMED_OUT", started)
+            return _without_reply(ChargeOutcome.UNKNOWN, TIMED_OUT, started)
         except httpx.RequestError:
             return _without_reply(ChargeOutcome.UNKNOWN, "CONNECTION_LOST", started)
         return _read_reply(response, charge, _AUTHORIZE_STATUSES, started)

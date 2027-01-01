@@ -37,6 +37,11 @@
 - **Round robin** counts turns separately for each group of eligible processors. The counts are in each backend process's memory: losing them only makes the sharing uneven.
 - **Lowest cost** compares the fixed fee plus percentage for this amount, and saves the fees in the decision's `scores`.
 
+## Processor metrics
+- Redis keeps each processor's last 100 results, for at most 5 minutes, and the attempts in progress. Rates and percentiles are worked out when read.
+- Declines count as the processor working. Response times come only from requests where it worked, because failing to connect is quick.
+- Measuring happens after the result is saved in Postgres, and waits at most 0.2 seconds for Redis. If Redis is unavailable, payments carry on without it.
+
 ## Data model decisions
 - Products and card profiles use short readable IDs. Everything customers create uses UUIDs.
 - `payment_events` uses a counting number, because events saved together share a timestamp. A trigger refuses updates and deletes. The app still logs in as a database administrator, so this prevents mistakes, not misuse.

@@ -21,6 +21,7 @@ from app.domain.routing import PaymentRouter, RoutingPolicy
 from app.main import create_app
 from app.models import Payment, PaymentAttempt
 from app.processors.adapter import HttpProcessorAdapter
+from tests.integration.helpers import private_metrics
 from tests.integration.real_processor import RealProcessor, running
 
 pytestmark = pytest.mark.integration
@@ -55,8 +56,10 @@ async def app_using(
     async with (
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
+        private_metrics() as metrics,
     ):
         app.state.processors = adapter
+        app.state.processor_metrics = metrics
         app.state.payment_router = PaymentRouter(routing_policy)
         yield client
     await adapter.aclose()

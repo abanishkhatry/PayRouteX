@@ -33,6 +33,7 @@ from app.models import (
     RoutingDecision,
 )
 from app.processors.adapter import Charge, ChargeOutcome, ChargeResult, ProcessorAdapter
+from app.services.processor_metrics import ProcessorMetrics
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,7 @@ async def execute_payment(
     session: AsyncSession,
     processors: ProcessorAdapter,
     payment_router: PaymentRouter,
+    metrics: ProcessorMetrics,
     payment_id: UUID,
 ) -> None:
     """Charge a PENDING payment. Does nothing if another request got to it first."""
@@ -78,8 +80,11 @@ async def execute_payment(
     if claim is None:
         return
     # No transaction is open here, so a slow processor does not hold a database connection.
+    await metrics.started(claim.processor_id, claim.attempt_id)
     result = await processors.authorize(claim.processor_id, claim.charge)
+    # The payment's result is saved first. Measuring is less important and may fail.
     await _record(session, claim, result)
+    await metrics.finished(claim.processor_id, claim.attempt_id, result)
 
 
 async def _claim(

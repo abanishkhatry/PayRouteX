@@ -13,6 +13,7 @@ from app.core.health import postgres_check, rabbitmq_check, redis_check
 from app.core.logging import configure_logging
 from app.domain.routing import PaymentRouter
 from app.processors.adapter import HttpProcessorAdapter
+from app.services.processor_metrics import ProcessorMetrics
 
 
 @asynccontextmanager
@@ -28,6 +29,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         total_timeout_seconds=settings.processor_total_timeout_seconds,
     )
     app.state.processors = processors
+    app.state.processor_metrics = ProcessorMetrics(redis)
     app.state.payment_router = PaymentRouter(settings.routing_policy)
     app.state.health_checks = {
         "postgres": postgres_check(engine),

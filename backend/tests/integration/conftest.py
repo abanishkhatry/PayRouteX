@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.domain.routing import PaymentRouter, RoutingPolicy
 from app.main import create_app
-from tests.integration.helpers import PretendProcessors
+from app.services.processor_metrics import ProcessorMetrics
+from tests.integration.helpers import PretendProcessors, private_metrics
 
 TEST_DATABASE = "payroutex_test"
 
@@ -59,8 +60,14 @@ def routing_policy() -> RoutingPolicy:
 
 
 @pytest.fixture
+async def metrics() -> AsyncIterator[ProcessorMetrics]:
+    async with private_metrics() as metrics:
+        yield metrics
+
+
+@pytest.fixture
 async def client(
-    processors: PretendProcessors, routing_policy: RoutingPolicy
+    processors: PretendProcessors, routing_policy: RoutingPolicy, metrics: ProcessorMetrics
 ) -> AsyncIterator[AsyncClient]:
     """Calls the real app, with the test database and pretend processors."""
     app = create_app()
@@ -69,6 +76,7 @@ async def client(
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
     ):
         app.state.processors = processors
+        app.state.processor_metrics = metrics
         app.state.payment_router = PaymentRouter(routing_policy)
         yield client
 

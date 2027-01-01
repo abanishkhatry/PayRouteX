@@ -1,10 +1,15 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
+from uuid import uuid4
 
+from redis.asyncio import Redis
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models import Order, Payment
 from app.processors.adapter import Charge, ChargeOutcome, ChargeResult
+from app.services.processor_metrics import ProcessorMetrics
 
 
 def new_order(session: Session) -> Order:
@@ -27,6 +32,20 @@ def new_payment(session: Session, **changes: Any) -> Payment:
     session.add(payment)
     session.flush()
     return payment
+
+
+@asynccontextmanager
+async def private_metrics(**changes: Any) -> AsyncIterator[ProcessorMetrics]:
+    """Real Redis, with its own keys, so tests never mix with each other or your local app."""
+    prefix = f"test:{uuid4()}"
+    redis = Redis.from_url(str(get_settings().redis_url))
+    try:
+        yield ProcessorMetrics(redis, prefix=prefix, **changes)
+        keys = [key async for key in redis.scan_iter(f"{prefix}:*")]
+        if keys:
+            await redis.delete(*keys)
+    finally:
+        await redis.aclose()
 
 
 class PretendProcessors:
