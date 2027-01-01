@@ -36,6 +36,8 @@
 
 ## Routing
 - Two stages, in plain Python with no database access: rule processors out, then choose with a policy.
+- Before any policy, routing also rules out a processor whose breaker is open (`CIRCUIT_OPEN`) or that has as many payments in progress as it can take (`AT_CAPACITY`). The second is a good guess: payments arriving together can slip past it, and then the processor refuses them and they fail over.
+- If that leaves nobody, the payment is `FAILED` with `NO_ELIGIBLE_PROCESSOR` and nobody is called. Without Redis, neither check is made.
 - The policy and weights are one row in `routing_settings`, read for every payment, so a change reaches every backend and applies to the next payment. Operators change it through `/api/v1/admin/routing-policy`.
 - **Round robin** counts turns separately for each group of eligible processors. The counts are in each backend process's memory: losing them only makes the sharing uneven.
 - **Lowest cost** compares the fixed fee plus percentage for this amount, and saves the fees in the decision's `scores`.
@@ -53,6 +55,8 @@
 ## Circuit breakers
 - One per processor, in Redis, shared by every backend. It opens when at least 5 payments and at least half failed within 30 seconds. After 30 more seconds, 3 test payments are let through: all must work to close it, and one failure opens it again. The numbers are settings (`BREAKER_*`).
 - Each decision is a Lua script, so checking for a free test place and taking it cannot be split by another request.
+- A payment that chooses a half-open processor takes a test place before anything is saved. If none is left, it chooses again. If another request got to the payment first, the place is given back.
+- Test payments are real ones, sent when the policy picks that processor, so recovery can take longer under policies that avoid it.
 - Declines and permanent refusals count as working. `OVERLOADED` counts as neither, because a full processor is not a broken one.
 - Results of attempts that started before it opened are ignored. Without Redis, every breaker counts as closed: breakers avoid trouble, they do not prevent double charges.
 

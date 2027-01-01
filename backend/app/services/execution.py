@@ -26,6 +26,7 @@ from app.domain.attempt_state import (
 from app.domain.failures import FailureCategory, categorize_failure
 from app.domain.payment_state import PaymentStatus, ensure_can_transition, is_final
 from app.domain.routing import (
+    ExclusionReason,
     PaymentProfile,
     PaymentRouter,
     ProcessorProfile,
@@ -45,7 +46,7 @@ from app.models import (
     RoutingSettings,
 )
 from app.processors.adapter import Charge, ChargeOutcome, ChargeResult, ProcessorAdapter
-from app.services.circuit_breaker import CircuitBreakers
+from app.services.circuit_breaker import BreakerState, CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
 
 logger = logging.getLogger(__name__)
@@ -76,8 +77,26 @@ class _Routing:
 
     rules: RoutingRules
     processors: Sequence[ProcessorProfile]
-    # None if the policy does not use them, or Redis is unavailable.
+    # Both are None if Redis is unavailable.
     stats: Mapping[str, ProcessorStats] | None
+    breakers: Mapping[str, BreakerState] | None
+
+
+@dataclass(frozen=True)
+class _Pending:
+    """A payment that nobody has started yet."""
+
+    payment_id: UUID
+    order_id: UUID
+    version: int
+    profile: PaymentProfile
+
+
+@dataclass(frozen=True)
+class _Choice:
+    route: Route
+    # The attempt this choice is for. It may hold a test place at the processor's breaker.
+    attempt_id: UUID
 
 
 @dataclass(frozen=True)
@@ -118,16 +137,25 @@ async def execute_payment(
     max_attempts: int,
 ) -> None:
     """Charge a PENDING payment. Does nothing if another request got to it first."""
-    routing = await _load_routing(session, metrics)
-    claim = await _claim(session, payment_router, routing, payment_id)
+    pending = await _load_pending(session, payment_id)
+    if pending is None:
+        return
+    routing = await _load_routing(session, metrics, breakers)
+    choice = await _choose(payment_router, breakers, routing, pending.profile)
+    claim = await _claim(session, pending, choice)
+    if claim is None:
+        await _give_back_test_place(breakers, choice)
     while claim is not None:
         # No transaction is open here, so a slow processor does not hold a database connection.
         await metrics.started(claim.processor_id, claim.attempt_id)
         result = await processors.authorize(claim.processor_id, claim.charge)
         next_claim = None
         if _may_try_another(result) and len(claim.tried) < max_attempts:
-            routing = await _load_routing(session, metrics)
-            next_claim = await _fail_over(session, payment_router, routing, claim, result)
+            routing = await _load_routing(session, metrics, breakers)
+            choice = await _choose(payment_router, breakers, routing, claim.profile, claim.tried)
+            next_claim = await _fail_over(session, claim, result, choice)
+            if next_claim is None:
+                await _give_back_test_place(breakers, choice)
         else:
             await _record(session, claim, result)
         # The payment's result is saved first. Measuring is less important and may fail.
@@ -143,7 +171,9 @@ def _may_try_another(result: ChargeResult) -> bool:
     return categorize_failure(result.outcome, result.reason) is FailureCategory.TRANSIENT
 
 
-async def _load_routing(session: AsyncSession, metrics: ProcessorMetrics) -> _Routing:
+async def _load_routing(
+    session: AsyncSession, metrics: ProcessorMetrics, breakers: CircuitBreakers
+) -> _Routing:
     """Read before every choice, so an operator's change applies to the next one."""
     rules = (await session.scalars(select(RoutingSettings))).one().rules()
     processors = (await session.scalars(select(Processor).order_by(Processor.id))).all()
@@ -162,16 +192,13 @@ async def _load_routing(session: AsyncSession, metrics: ProcessorMetrics) -> _Ro
         )
         for processor in processors
     ]
-    stats = None
-    if rules.uses_stats:
-        stats = await metrics.read([profile.id for profile in profiles])
-    return _Routing(rules, profiles, stats)
+    ids = [profile.id for profile in profiles]
+    stats, states = await asyncio.gather(metrics.read(ids), breakers.states(ids))
+    return _Routing(rules, profiles, stats, states)
 
 
-async def _claim(
-    session: AsyncSession, payment_router: PaymentRouter, routing: _Routing, payment_id: UUID
-) -> _Claim | None:
-    """Choose the first processor and save that we are about to call it."""
+async def _load_pending(session: AsyncSession, payment_id: UUID) -> _Pending | None:
+    """None if someone has started it already."""
     payment, card = (
         await session.execute(
             select(Payment, CardProfile)
@@ -179,23 +206,83 @@ async def _claim(
             .where(Payment.id == payment_id)
         )
     ).one()
+    await session.commit()
     if payment.status != PaymentStatus.PENDING:
-        await session.rollback()
         return None
-
-    profile = PaymentProfile(
-        issuer_country=card.issuer_country,
-        network=card.network,
-        currency=payment.currency,
-        amount_minor=payment.amount_minor,
+    return _Pending(
+        payment_id=payment.id,
+        order_id=payment.order_id,
+        version=payment.version,
+        profile=PaymentProfile(
+            issuer_country=card.issuer_country,
+            network=card.network,
+            currency=payment.currency,
+            amount_minor=payment.amount_minor,
+        ),
     )
-    route = payment_router.route(routing.rules, profile, routing.processors, routing.stats)
+
+
+async def _choose(
+    payment_router: PaymentRouter,
+    breakers: CircuitBreakers,
+    routing: _Routing,
+    profile: PaymentProfile,
+    tried: Sequence[str] = (),
+) -> _Choice:
+    """Choose a processor. Nothing is saved yet, so changing our mind costs nothing."""
+    attempt_id = uuid4()
+    unavailable = _unavailable(routing, tried)
+    while True:
+        route = payment_router.route(
+            routing.rules, profile, routing.processors, routing.stats, unavailable
+        )
+        if (
+            route.selected is None
+            or routing.breakers is None
+            or routing.breakers[route.selected] is not BreakerState.HALF_OPEN
+            or await breakers.acquire(route.selected, attempt_id)
+        ):
+            return _Choice(route, attempt_id)
+        # Other payments took the last test places. Choose again without this processor.
+        unavailable[route.selected] = [ExclusionReason.CIRCUIT_OPEN]
+
+
+def _unavailable(routing: _Routing, tried: Sequence[str]) -> dict[str, list[ExclusionReason]]:
+    """Why processors cannot be used at this moment."""
+    unavailable: dict[str, list[ExclusionReason]] = {}
+    for processor in routing.processors:
+        reasons = []
+        if processor.id in tried:
+            reasons.append(ExclusionReason.ALREADY_TRIED)
+        if routing.breakers is not None and routing.breakers[processor.id] is BreakerState.OPEN:
+            reasons.append(ExclusionReason.CIRCUIT_OPEN)
+        # A good guess, not a promise: payments arriving together all see the same number. The
+        # processor refuses any that are too many, and they fail over.
+        if (
+            routing.stats is not None
+            and routing.stats[processor.id].in_progress >= processor.max_concurrency
+        ):
+            reasons.append(ExclusionReason.AT_CAPACITY)
+        if reasons:
+            unavailable[processor.id] = reasons
+    return unavailable
+
+
+async def _give_back_test_place(breakers: CircuitBreakers, choice: _Choice) -> None:
+    """The choice will not be used, because someone else got to the payment first."""
+    if choice.route.selected is not None:
+        await breakers.release(choice.route.selected, choice.attempt_id)
+
+
+async def _claim(session: AsyncSession, pending: _Pending, choice: _Choice) -> _Claim | None:
+    """Save that we are about to call the chosen processor, or that there is none."""
+    route = choice.route
     if route.selected is None:
         failed = await _change_status(
             session,
-            payment_id=payment.id,
-            order_id=payment.order_id,
-            version=payment.version,
+            payment_id=pending.payment_id,
+            order_id=pending.order_id,
+            version=pending.version,
             current=PaymentStatus.PENDING,
             new=PaymentStatus.FAILED,
             details={"reason": NO_ELIGIBLE_PROCESSOR},
@@ -204,16 +291,16 @@ async def _claim(
         if not failed:
             await session.rollback()
             return None
-        session.add(_decision(payment.id, route))
+        session.add(_decision(pending.payment_id, route))
         await session.commit()
         return None
 
-    attempt = _new_attempt(payment.id, 1, route.selected)
+    attempt = _new_attempt(choice.attempt_id, pending.payment_id, 1, route.selected)
     claimed = await _change_status(
         session,
-        payment_id=payment.id,
-        order_id=payment.order_id,
-        version=payment.version,
+        payment_id=pending.payment_id,
+        order_id=pending.order_id,
+        version=pending.version,
         current=PaymentStatus.PENDING,
         new=PaymentStatus.PROCESSING,
         attempt=attempt,
@@ -224,36 +311,30 @@ async def _claim(
         await session.rollback()
         return None
     # Added only now, so a request that loses the race leaves no decision behind.
-    session.add(_decision(payment.id, route))
+    session.add(_decision(pending.payment_id, route))
     # Must be saved before the processor is called.
     await session.commit()
     return _Claim(
-        payment_id=payment.id,
-        order_id=payment.order_id,
-        version=payment.version + 1,
-        profile=profile,
+        payment_id=pending.payment_id,
+        order_id=pending.order_id,
+        version=pending.version + 1,
+        profile=pending.profile,
         attempt_id=attempt.id,
         tried=(route.selected,),
     )
 
 
 async def _fail_over(
-    session: AsyncSession,
-    payment_router: PaymentRouter,
-    routing: _Routing,
-    claim: _Claim,
-    result: ChargeResult,
+    session: AsyncSession, claim: _Claim, result: ChargeResult, choice: _Choice
 ) -> _Claim | None:
-    """Save that this processor did not charge, and move to another one if any is left.
+    """Save that this processor did not charge, and move to the chosen one if any is left.
 
     All in one transaction, so a crash cannot leave the payment between two processors.
     """
     if not await _save_attempt(session, claim, result):
         await _ignore_late_result(session, claim, result)
         return None
-    route = payment_router.route(
-        routing.rules, claim.profile, routing.processors, routing.stats, tried=claim.tried
-    )
+    route = choice.route
     if route.selected is None:
         changed = await _change_status(
             session,
@@ -273,7 +354,9 @@ async def _fail_over(
         await session.commit()
         return None
 
-    attempt = _new_attempt(claim.payment_id, len(claim.tried) + 1, route.selected)
+    attempt = _new_attempt(
+        choice.attempt_id, claim.payment_id, len(claim.tried) + 1, route.selected
+    )
     changed = await _change_status(
         session,
         payment_id=claim.payment_id,
@@ -305,8 +388,9 @@ async def _fail_over(
     )
 
 
-def _new_attempt(payment_id: UUID, attempt_number: int, processor_id: str) -> PaymentAttempt:
-    attempt_id = uuid4()
+def _new_attempt(
+    attempt_id: UUID, payment_id: UUID, attempt_number: int, processor_id: str
+) -> PaymentAttempt:
     return PaymentAttempt(
         id=attempt_id,
         payment_id=payment_id,

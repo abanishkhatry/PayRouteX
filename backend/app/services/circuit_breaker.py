@@ -176,6 +176,11 @@ class CircuitBreakers:
         )
         return allowed is None or bool(allowed)
 
+    async def release(self, processor_id: str, attempt_id: UUID) -> None:
+        """Give back a test place that will not be used."""
+        tests = f"{self._key(processor_id)}:tests"
+        await or_none(self._redis.zrem(tests, str(attempt_id)), "circuit breakers")
+
     async def record(self, processor_id: str, attempt_id: UUID, result: ChargeResult) -> None:
         key = self._key(processor_id)
         working = says_working(result)

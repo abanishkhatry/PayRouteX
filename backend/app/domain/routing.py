@@ -2,13 +2,12 @@
 1. check_eligibility works out which processors can take it, and why the others cannot.
 2. PaymentRouter chooses one of them, following a policy.
 
-Eligibility uses only what the processors table says. Being eligible means we may ask a
-processor, not that it is available or that the charge will succeed.
+Being eligible means we may ask a processor, not that the charge will succeed.
 """
 
 import math
 from collections import Counter
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -38,8 +37,13 @@ class ExclusionReason(StrEnum):
     COUNTRY_NOT_SUPPORTED = "COUNTRY_NOT_SUPPORTED"
     NETWORK_NOT_SUPPORTED = "NETWORK_NOT_SUPPORTED"
     CURRENCY_NOT_SUPPORTED = "CURRENCY_NOT_SUPPORTED"
+    # The rest depend on the moment, not on the processors table.
     # It already refused this payment.
     ALREADY_TRIED = "ALREADY_TRIED"
+    # It keeps failing, and no test place is free.
+    CIRCUIT_OPEN = "CIRCUIT_OPEN"
+    # It is working on as many payments as it can take.
+    AT_CAPACITY = "AT_CAPACITY"
 
 
 @dataclass(frozen=True)
@@ -115,10 +119,6 @@ class RoutingRules:
     policy: RoutingPolicy
     weights: RoutingWeights = RoutingWeights()
 
-    @property
-    def uses_stats(self) -> bool:
-        return self.policy in (RoutingPolicy.LOWEST_LATENCY, RoutingPolicy.WEIGHTED)
-
 
 class Fallback(StrEnum):
     """Why a policy that needs measurements chose in another way."""
@@ -155,10 +155,10 @@ class PaymentRouter:
         payment: PaymentProfile,
         processors: Sequence[ProcessorProfile],
         stats: Mapping[str, ProcessorStats] | None = None,
-        tried: Collection[str] = (),
+        unavailable: Mapping[str, Sequence[ExclusionReason]] | None = None,
     ) -> Route:
         """The stats are None if unavailable. Ties go to the first processor."""
-        eligibility = check_eligibility(payment, processors, tried)
+        eligibility = check_eligibility(payment, processors, unavailable)
         eligible = [processor for processor in processors if processor.id in eligibility.eligible]
         selected: str | None
         scores: dict[str, Any] | None
@@ -282,13 +282,16 @@ def _weighted(
 def check_eligibility(
     payment: PaymentProfile,
     processors: Sequence[ProcessorProfile],
-    tried: Collection[str] = (),
+    unavailable: Mapping[str, Sequence[ExclusionReason]] | None = None,
 ) -> Eligibility:
-    """Those in "tried" were already asked for this payment."""
+    """The reasons in "unavailable" are added to those from the processors table."""
     eligible: list[str] = []
     excluded: dict[str, tuple[ExclusionReason, ...]] = {}
     for processor in processors:
-        reasons = _reasons_to_exclude(payment, processor, tried)
+        reasons = (
+            *_reasons_to_exclude(payment, processor),
+            *(unavailable or {}).get(processor.id, ()),
+        )
         if reasons:
             excluded[processor.id] = reasons
         else:
@@ -297,7 +300,7 @@ def check_eligibility(
 
 
 def _reasons_to_exclude(
-    payment: PaymentProfile, processor: ProcessorProfile, tried: Collection[str]
+    payment: PaymentProfile, processor: ProcessorProfile
 ) -> tuple[ExclusionReason, ...]:
     checks = (
         (processor.enabled, ExclusionReason.DISABLED),
@@ -307,6 +310,5 @@ def _reasons_to_exclude(
         ),
         (payment.network in processor.networks, ExclusionReason.NETWORK_NOT_SUPPORTED),
         (payment.currency in processor.currencies, ExclusionReason.CURRENCY_NOT_SUPPORTED),
-        (processor.id not in tried, ExclusionReason.ALREADY_TRIED),
     )
     return tuple(reason for passed, reason in checks if not passed)

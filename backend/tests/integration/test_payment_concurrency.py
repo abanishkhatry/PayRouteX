@@ -6,6 +6,7 @@ in Postgres.
 
 import asyncio
 from collections import Counter
+from collections.abc import Iterator
 from uuid import UUID, uuid4
 
 import pytest
@@ -13,7 +14,14 @@ from httpx import AsyncClient, Response
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from app.models import IdempotencyRecord, Payment, PaymentAttempt, PaymentEvent, RoutingDecision
+from app.models import (
+    IdempotencyRecord,
+    Payment,
+    PaymentAttempt,
+    PaymentEvent,
+    Processor,
+    RoutingDecision,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -105,6 +113,19 @@ async def test_one_key_for_many_orders_creates_one_payment(
     assert len(saved_payments(database_engine, orders)) == 1
 
 
+@pytest.fixture
+def room_for_all(database_engine: Engine) -> Iterator[None]:
+    """C normally takes 15 payments at once, and routing turns away the rest."""
+    with Session(database_engine) as session:
+        processor = session.get_one(Processor, "c")
+        usual, processor.max_concurrency = processor.max_concurrency, REQUESTS
+        session.commit()
+        yield
+        processor.max_concurrency = usual
+        session.commit()
+
+
+@pytest.mark.usefixtures("room_for_all")
 async def test_separate_orders_all_get_a_payment(
     client: AsyncClient, database_engine: Engine
 ) -> None:

@@ -211,7 +211,9 @@ async def test_more_payments_than_one_processor_can_take(
     assert statuses["SUCCEEDED"] > 10
     for payment in payments:
         if payment["status"] == "FAILED":
-            assert (payment["failure_code"], payment["attempt_count"]) == ("OVERLOADED", 3)
+            # Refused by a processor, or never sent because routing saw that all were full.
+            sent = payment["attempt_count"] > 0
+            assert payment["failure_code"] == ("OVERLOADED" if sent else "NO_ELIGIBLE_PROCESSOR")
     used = {payment["processor"] for payment in payments if payment["status"] == "SUCCEEDED"}
     assert "Processor B" in used and len(used) > 1
     check_against_ledgers(
