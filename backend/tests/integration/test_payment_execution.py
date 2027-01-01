@@ -6,7 +6,7 @@ from httpx import AsyncClient
 from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session
 
-from app.models import Payment, PaymentAttempt, Processor
+from app.models import Payment, PaymentAttempt, Processor, RoutingDecision
 from app.processors.adapter import ChargeOutcome, ChargeResult
 from tests.integration.helpers import PretendProcessors
 
@@ -22,6 +22,12 @@ async def order_latte(
         "json": {"order_id": order.json()["id"], "card_profile_id": card},
         "headers": {"Idempotency-Key": f"key-{uuid4()}"},
     }
+
+
+async def routing(client: AsyncClient, payment: dict[str, Any]) -> list[dict[str, Any]]:
+    response = await client.get(f"/api/v1/payments/{payment['payment_id']}/routing")
+    decisions: list[dict[str, Any]] = response.json()
+    return decisions
 
 
 async def details(client: AsyncClient, payment: dict[str, Any]) -> tuple[Any, Any, Any]:
@@ -128,21 +134,35 @@ async def test_each_result(
 
 
 @pytest.mark.parametrize(
-    ("card", "processor"),
+    ("card", "eligible"),
     [
-        ("US-01", "a"),
-        ("UK-01", "a"),
-        ("DE-01", "a"),
-        ("IN-01", "b"),
-        ("JP-01", "b"),
-        ("NP-01", "c"),
+        ("US-01", ["a", "b", "c"]),
+        ("UK-01", ["a", "b", "c"]),
+        ("DE-01", ["a", "b", "c"]),
+        ("IN-01", ["b", "c"]),
+        ("JP-01", ["b", "c"]),
+        ("NP-01", ["c"]),
     ],
 )
 async def test_first_processor_that_accepts_the_card(
-    client: AsyncClient, processors: PretendProcessors, card: str, processor: str
+    client: AsyncClient, processors: PretendProcessors, card: str, eligible: list[str]
 ) -> None:
-    await client.post("/api/v1/payments", **await order_latte(client, card))
-    assert [processor_id for processor_id, _ in processors.calls] == [processor]
+    payment = (await client.post("/api/v1/payments", **await order_latte(client, card))).json()
+    assert [processor_id for processor_id, _ in processors.calls] == [eligible[0]]
+
+    (decision,) = await routing(client, payment)
+    assert decision.pop("created_at")
+    assert decision == {
+        "routing_policy": "FIRST_ELIGIBLE",
+        "eligible_processor_ids": eligible,
+        "excluded_processors": {
+            processor: ["COUNTRY_NOT_SUPPORTED"]
+            for processor in ("a", "b", "c")
+            if processor not in eligible
+        },
+        "selected_processor_id": eligible[0],
+        "scores": None,
+    }
 
 
 async def test_no_processor_accepts_the_card(
@@ -165,6 +185,37 @@ async def test_no_processor_accepts_the_card(
     assert (order["status"], attempts) == ("PAYMENT_FAILED", [])
     assert [event["new_state"] for event in events] == ["PENDING", "FAILED"]
     assert processors.calls == []
+    (decision,) = await routing(client, payment)
+    assert (decision["selected_processor_id"], decision["eligible_processor_ids"]) == (None, [])
+    assert decision["excluded_processors"] == {
+        "a": ["COUNTRY_NOT_SUPPORTED"],
+        "b": ["COUNTRY_NOT_SUPPORTED"],
+        "c": ["DISABLED"],
+    }
+
+
+async def test_old_decisions_keep_the_old_reasons(
+    client: AsyncClient, database_engine: Engine
+) -> None:
+    """A starts accepting Nepal later. What we decided before must not change."""
+
+    def set_countries(countries: list[str]) -> None:
+        with Session(database_engine) as session:
+            session.execute(
+                update(Processor).where(Processor.id == "a").values(supported_countries=countries)
+            )
+            session.commit()
+
+    old = (await client.post("/api/v1/payments", **await order_latte(client))).json()
+    before = await routing(client, old)
+    set_countries(["US", "GB", "DE", "NP"])
+    try:
+        new = (await client.post("/api/v1/payments", **await order_latte(client))).json()
+    finally:
+        set_countries(["US", "GB", "DE"])
+    assert await routing(client, old) == before
+    assert before[0]["selected_processor_id"] == "c"
+    assert (await routing(client, new))[0]["selected_processor_id"] == "a"
 
 
 async def test_intention_is_saved_and_no_transaction_is_open_during_the_call(
@@ -181,17 +232,24 @@ async def test_intention_is_saved_and_no_transaction_is_open_during_the_call(
             ).one()
             payment = other.get(Payment, attempt.payment_id)
             assert payment is not None
+            selected = other.scalars(
+                select(RoutingDecision.selected_processor_id).where(
+                    RoutingDecision.payment_id == payment.id
+                )
+            ).all()
             open_transactions = other.scalar(
                 text(
                     "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
                     " AND pid <> pg_backend_pid() AND state LIKE 'idle in transaction%'"
                 )
             )
-            seen.append((payment.status, payment.version, attempt.status, open_transactions))
+            seen.append(
+                (payment.status, payment.version, attempt.status, selected, open_transactions)
+            )
 
     processors.during_call = look
     await client.post("/api/v1/payments", **await order_latte(client))
-    assert seen == [("PROCESSING", 2, "DISPATCHING", 0)]
+    assert seen == [("PROCESSING", 2, "DISPATCHING", ["c"], 0)]
 
 
 async def test_crash_during_the_call_never_charges_again(
@@ -241,5 +299,6 @@ async def test_late_result_changes_nothing(
     assert [event["new_state"] for event in events] == ["PENDING", "PROCESSING"]
 
 
-async def test_unknown_payment_has_no_attempts_page(client: AsyncClient) -> None:
-    assert (await client.get(f"/api/v1/payments/{uuid4()}/attempts")).status_code == 404
+@pytest.mark.parametrize("page", ["attempts", "routing"])
+async def test_unknown_payment_has_no_pages(client: AsyncClient, page: str) -> None:
+    assert (await client.get(f"/api/v1/payments/{uuid4()}/{page}")).status_code == 404

@@ -3,6 +3,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
+    ARRAY,
     BigInteger,
     CheckConstraint,
     DateTime,
@@ -111,6 +112,38 @@ class PaymentAttempt(Base):
     response_metadata: Mapped[dict[str, Any]] = mapped_column(
         JSONB, default=dict, server_default=text("'{}'")
     )
+
+
+class RoutingDecision(Base):
+    """Why a payment was sent to a processor, as things stood at that moment. A trigger, created
+    in migration 0006, makes Postgres refuse to change or delete decisions."""
+
+    __tablename__ = "routing_decisions"
+    __table_args__ = (
+        CheckConstraint(
+            "selected_processor_id IS NULL OR selected_processor_id = ANY (eligible_processor_ids)",
+            name="selected_is_eligible",
+        ),
+        # Nobody is selected only when nobody could take the payment.
+        CheckConstraint(
+            "(selected_processor_id IS NULL) = (cardinality(eligible_processor_ids) = 0)",
+            name="selected_if_any_eligible",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    payment_id: Mapped[UUID] = mapped_column(ForeignKey("payments.id"), index=True)
+    # The rule used to choose.
+    routing_policy: Mapped[str] = mapped_column(String(32))
+    eligible_processor_ids: Mapped[list[str]] = mapped_column(ARRAY(String(32)))
+    # Every reason for each excluded processor, such as {"a": ["COUNTRY_NOT_SUPPORTED"]}.
+    excluded_processors: Mapped[dict[str, list[str]]] = mapped_column(JSONB)
+    selected_processor_id: Mapped[str | None] = mapped_column(
+        String(32), ForeignKey("processors.id")
+    )
+    # Empty for policies that do not score processors.
+    scores: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class IdempotencyRecord(Base):

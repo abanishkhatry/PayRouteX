@@ -35,6 +35,7 @@
 ## Data model decisions
 - Products and card profiles use short readable IDs. Everything customers create uses UUIDs.
 - `payment_events` uses a counting number, because events saved together share a timestamp. A trigger refuses updates and deletes. The app still logs in as a database administrator, so this prevents mistakes, not misuse.
+- `routing_decisions` copies the eligible processors and the reasons for excluding the others, so later settings changes do not rewrite the past. It is append-only in the same way, and is saved in the same transaction as the attempt.
 - An order copies its total, so later price changes do not alter it.
 - `processors` has no `base_url`. The address depends on where the backend runs (in a container or directly on the Mac), and both share one database, so addresses are settings.
 

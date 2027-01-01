@@ -13,7 +13,7 @@ from httpx import AsyncClient, Response
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from app.models import IdempotencyRecord, Payment, PaymentAttempt, PaymentEvent
+from app.models import IdempotencyRecord, Payment, PaymentAttempt, PaymentEvent, RoutingDecision
 
 pytestmark = pytest.mark.integration
 
@@ -53,7 +53,12 @@ def saved_payments(engine: Engine, order_ids: list[str]) -> set[str]:
             select(Payment.id).where(Payment.order_id.in_([UUID(order) for order in order_ids]))
         ).all()
         # The events are: created, processing, succeeded.
-        for table, expected in ((IdempotencyRecord, 1), (PaymentAttempt, 1), (PaymentEvent, 3)):
+        for table, expected in (
+            (IdempotencyRecord, 1),
+            (RoutingDecision, 1),
+            (PaymentAttempt, 1),
+            (PaymentEvent, 3),
+        ):
             rows = session.execute(
                 select(table.payment_id, func.count())
                 .where(table.payment_id.in_(ids))

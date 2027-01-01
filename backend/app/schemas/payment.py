@@ -50,6 +50,19 @@ class PaymentAttemptOut(BaseModel):
     completed_at: datetime | None
 
 
+class RoutingDecisionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    routing_policy: str
+    eligible_processor_ids: list[str]
+    # Every reason for each excluded processor.
+    excluded_processors: dict[str, list[str]]
+    # Empty if no processor could take the payment.
+    selected_processor_id: str | None
+    scores: dict[str, Any] | None
+    created_at: datetime
+
+
 class PaymentEventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

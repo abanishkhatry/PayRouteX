@@ -10,9 +10,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import SessionDep
 from app.domain.payment_state import PaymentStatus
-from app.models import Payment, PaymentAttempt, PaymentEvent, Processor
+from app.models import Payment, PaymentAttempt, PaymentEvent, Processor, RoutingDecision
 from app.processors.adapter import ProcessorAdapter
-from app.schemas.payment import PaymentAttemptOut, PaymentCreate, PaymentEventOut, PaymentOut
+from app.schemas.payment import (
+    PaymentAttemptOut,
+    PaymentCreate,
+    PaymentEventOut,
+    PaymentOut,
+    RoutingDecisionOut,
+)
 from app.services import execution, payments
 
 router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
@@ -113,6 +119,25 @@ async def list_payment_attempts(payment_id: UUID, session: SessionDep) -> Sequen
             select(PaymentAttempt)
             .where(PaymentAttempt.payment_id == payment_id)
             .order_by(PaymentAttempt.attempt_number)
+        )
+    ).all()
+
+
+@router.get(
+    "/{payment_id}/routing",
+    response_model=list[RoutingDecisionOut],
+    responses={404: {"description": "Unknown payment"}},
+)
+async def list_routing_decisions(
+    payment_id: UUID, session: SessionDep
+) -> Sequence[RoutingDecision]:
+    """Why the payment went to its processor, oldest decision first."""
+    await _ensure_payment_exists(session, payment_id)
+    return (
+        await session.scalars(
+            select(RoutingDecision)
+            .where(RoutingDecision.payment_id == payment_id)
+            .order_by(RoutingDecision.created_at)
         )
     ).all()
 

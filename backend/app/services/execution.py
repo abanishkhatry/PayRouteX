@@ -30,6 +30,7 @@ from app.models import (
     PaymentAttempt,
     PaymentEvent,
     Processor,
+    RoutingDecision,
 )
 from app.processors.adapter import Charge, ChargeOutcome, ChargeResult, ProcessorAdapter
 
@@ -38,6 +39,8 @@ logger = logging.getLogger(__name__)
 STATUS_CHANGED = "STATUS_CHANGED"
 NO_ELIGIBLE_PROCESSOR = "NO_ELIGIBLE_PROCESSOR"
 CARD_DECLINED = "CARD_DECLINED"
+# The only routing policy so far.
+FIRST_ELIGIBLE = "FIRST_ELIGIBLE"
 
 # What each reply from a processor means for the attempt and for the payment.
 _RESULTS = {
@@ -90,9 +93,10 @@ async def _claim(session: AsyncSession, payment_id: UUID) -> _Claim | None:
         await session.rollback()
         return None
 
-    processor_id = await _choose_processor(session, card, payment.currency)
+    decision = await _route(session, payment, card)
+    processor_id = decision.selected_processor_id
     if processor_id is None:
-        await _change_status(
+        failed = await _change_status(
             session,
             payment_id=payment.id,
             order_id=payment.order_id,
@@ -102,6 +106,10 @@ async def _claim(session: AsyncSession, payment_id: UUID) -> _Claim | None:
             details={"reason": NO_ELIGIBLE_PROCESSOR},
             failure_code=NO_ELIGIBLE_PROCESSOR,
         )
+        if not failed:
+            await session.rollback()
+            return None
+        session.add(decision)
         await session.commit()
         return None
 
@@ -128,6 +136,8 @@ async def _claim(session: AsyncSession, payment_id: UUID) -> _Claim | None:
     if not claimed:
         await session.rollback()
         return None
+    # Added only now, so a request that loses the race leaves no decision behind.
+    session.add(decision)
     # Must be saved before the processor is called.
     await session.commit()
     return _Claim(
@@ -146,11 +156,13 @@ async def _claim(session: AsyncSession, payment_id: UUID) -> _Claim | None:
     )
 
 
-async def _choose_processor(session: AsyncSession, card: CardProfile, currency: str) -> str | None:
-    """The first processor that can take this payment. Later steps choose the best one."""
+async def _route(session: AsyncSession, payment: Payment, card: CardProfile) -> RoutingDecision:
+    """Choose a processor: for now, the first that can take the payment. Does not save."""
     processors = await session.scalars(select(Processor).order_by(Processor.id))
     eligibility = check_eligibility(
-        PaymentProfile(issuer_country=card.issuer_country, network=card.network, currency=currency),
+        PaymentProfile(
+            issuer_country=card.issuer_country, network=card.network, currency=payment.currency
+        ),
         [
             ProcessorProfile(
                 id=processor.id,
@@ -162,7 +174,15 @@ async def _choose_processor(session: AsyncSession, card: CardProfile, currency: 
             for processor in processors
         ],
     )
-    return eligibility.eligible[0] if eligibility.eligible else None
+    return RoutingDecision(
+        payment_id=payment.id,
+        routing_policy=FIRST_ELIGIBLE,
+        eligible_processor_ids=list(eligibility.eligible),
+        excluded_processors={
+            processor_id: list(reasons) for processor_id, reasons in eligibility.excluded.items()
+        },
+        selected_processor_id=eligibility.eligible[0] if eligibility.eligible else None,
+    )
 
 
 async def _record(session: AsyncSession, claim: _Claim, result: ChargeResult) -> None:
