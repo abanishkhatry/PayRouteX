@@ -2,18 +2,26 @@
 
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from uuid import uuid4
 
+import aio_pika
 import pytest
+from aio_pika.abc import AbstractChannel, AbstractQueue
 from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import Engine, create_engine, make_url, text
+from sqlalchemy import Engine, create_engine, func, make_url, text, update
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.database import create_engine as create_async_engine
 from app.domain.routing import RoutingPolicy
 from app.main import create_app
+from app.messaging.rabbitmq import RabbitMQSender
+from app.models import OutboxEvent
+from app.services import outbox
 from app.services.circuit_breaker import CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
 from tests.integration.helpers import (
@@ -109,3 +117,48 @@ def session(database_engine: Engine) -> Iterator[Session]:
     """Nothing is committed, so every test leaves the database as it found it."""
     with Session(database_engine) as session:
         yield session
+
+
+@pytest.fixture
+def queue_name(database_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> str:
+    """A queue for this test only. Messages that other tests left in the outbox are put away."""
+    with Session(database_engine) as session:
+        session.execute(
+            update(OutboxEvent)
+            .where(OutboxEvent.published_at.is_(None))
+            .values(published_at=func.now())
+        )
+        session.commit()
+    name = f"test.{uuid4()}"
+    monkeypatch.setitem(outbox._QUEUES, "RECONCILIATION_REQUESTED", name)
+    return name
+
+
+@pytest.fixture
+async def channel(queue_name: str) -> AsyncIterator[AbstractChannel]:
+    connection = await aio_pika.connect(str(get_settings().rabbitmq_url))
+    async with connection:
+        channel = await connection.channel()
+        yield channel
+        for name in (queue_name, f"{queue_name}.dead"):
+            await channel.queue_delete(name)
+
+
+@pytest.fixture
+async def queue(channel: AbstractChannel, queue_name: str) -> AbstractQueue:
+    """To see what arrived. It exists only once something has been sent."""
+    return await channel.get_queue(queue_name, ensure=False)
+
+
+@pytest.fixture
+async def sender(queue_name: str) -> AsyncIterator[RabbitMQSender]:
+    sender = RabbitMQSender(str(get_settings().rabbitmq_url), timeout_seconds=5)
+    yield sender
+    await sender.aclose()
+
+
+@pytest.fixture
+async def async_engine(database_engine: Engine) -> AsyncIterator[AsyncEngine]:
+    engine = create_async_engine(get_settings())
+    yield engine
+    await engine.dispose()

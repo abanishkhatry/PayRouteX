@@ -8,7 +8,7 @@ Looking up never charges anyone. Sending the charge again is safe too, because t
 allows only one charge per key. Going to another processor is allowed only once the first one has
 confirmed that it did not charge.
 
-Nothing runs this yet. The workers will.
+app/workers/reconciler.py runs this.
 """
 
 import logging

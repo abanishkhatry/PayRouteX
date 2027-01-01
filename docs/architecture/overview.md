@@ -31,7 +31,7 @@
 - The attempt is saved as `DISPATCHING` before the call, and its ID is the key sent to the processor.
 - **Failover:** after a refusal that may be retried, the refusal, the new routing decision and the next attempt are saved in one transaction, and then the next processor is called. Each processor is asked at most once per payment, and at most `MAX_PAYMENT_ATTEMPTS` (3) are asked. The payment stays `PROCESSING`.
 - Nothing follows an unclear result. If our code tried anyway, the partial unique index would refuse the second attempt before anyone is called.
-- Until the workers exist (Milestone 6): `UNKNOWN` or interrupted payments stay as they are.
+- `UNKNOWN` payments are settled by the workers; see "Messages". Interrupted payments (`PROCESSING`, `PENDING`) stay as they are until something searches for them.
 - `tests/integration/test_payments_end_to_end.py` runs real processors under every fault and compares our database with their ledgers.
 
 ## Leases
@@ -44,6 +44,9 @@
 - The `publisher` container sends rows from `outbox_events` to RabbitMQ and marks them only after RabbitMQ confirms them. A crash in between sends a message twice, never zero times, so whoever receives it must cope with repeats.
 - Publishers lock the rows they are sending and skip locked ones. Messages that failed before go last.
 - `payment.reconciliation` is a durable quorum queue. A message handed out 5 times without being finished moves to `payment.reconciliation.dead`. That says nothing about the payment: its job is still in Postgres.
+- The `reconciler` container receives them, up to 10 at once, and tells RabbitMQ "done" only after the result is saved. Repeats are harmless: the job in Postgres decides whether there is anything to do. When asked to stop, it finishes what it started.
+- If handling fails, for example because Postgres is down, the message goes back after 1 second, then 2, 4 and so on. A message that cannot be understood goes straight to the dead queue.
+- Still missing: nothing sends a new message when a job needs another check, or when a worker crashed and the job's lease has to run out first.
 - Only `app/messaging/rabbitmq.py` knows about RabbitMQ.
 
 ## Routing

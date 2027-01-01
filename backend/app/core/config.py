@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     # How often the publisher looks for messages to send, and how long it waits for RabbitMQ.
     outbox_poll_seconds: float = Field(default=1, gt=0)
     broker_timeout_seconds: float = Field(default=5, gt=0)
+    # How many messages one worker handles at the same time.
+    worker_messages_at_once: int = Field(default=10, ge=1)
 
     # Circuit breakers: BreakerRules in services/circuit_breaker.py explains each one.
     breaker_window_seconds: float = Field(default=30, gt=0)

@@ -153,12 +153,25 @@ services:
       # Not required: messages wait in Postgres while RabbitMQ is down.
       rabbitmq:
         condition: service_started
-    healthcheck:
-      # It touches this file after every round, so an old one means that it is stuck.
+    healthcheck: &heartbeat
+      # The program touches this file all the time, so an old one means that it is stuck.
       test: ["CMD-SHELL", "find /tmp/payroutex-heartbeat -mmin -1 | grep -q ."]
       interval: 5s
       timeout: 5s
       retries: 12
+
+  # Finds out what happened to UNKNOWN payments. For more of them, add --scale reconciler=3.
+  reconciler:
+    <<: *backend
+    command: [".venv/bin/python", "-m", "app.workers.reconciler"]
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_started
+    # Time to finish the payments it is working on.
+    stop_grace_period: 30s
+    healthcheck: *heartbeat
 
   frontend:
     image: payroutex-frontend
