@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     processor_connect_timeout_seconds: float = Field(default=1.0, gt=0)
     processor_total_timeout_seconds: float = Field(default=3.0, gt=0)
 
+    # How many processors may be asked for one payment.
+    max_payment_attempts: int = Field(default=3, ge=1)
+
     @property
     def processor_urls(self) -> dict[str, str]:
         """Addresses by processor ID, matching the IDs in the processors table."""

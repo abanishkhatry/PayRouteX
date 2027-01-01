@@ -167,30 +167,53 @@ async def test_processor_killed_during_a_charge(tmp_path: Path, database_engine:
 
 
 async def test_stopped_processor(tmp_path: Path, database_engine: Engine) -> None:
-    """Nothing can be sent, so the payment has definitely failed."""
-    processor = RealProcessor("a", tmp_path)
+    """Nothing can be sent, and nobody else accepts this card, so the payment has failed."""
+    processor = RealProcessor("c", tmp_path)
     with running(processor):
         async with app_using([processor], timeout_seconds=1) as client:
             processor.stop()
-            payment = (await pay(client, await new_request(client))).json()
+            payment = (await pay(client, await new_request(client, "NP-01"))).json()
     assert (payment["status"], payment["failure_code"]) == ("FAILED", "COULD_NOT_CONNECT")
     check_against_ledgers(database_engine, [processor], [payment["payment_id"]])
 
 
 @pytest.mark.parametrize("routing_policy", [RoutingPolicy.LOWEST_COST])
-async def test_more_payments_than_the_processor_can_take(
+@pytest.mark.parametrize("mode", ["OVERLOAD", "TRANSIENT_REJECTION"])
+async def test_100_identical_requests_charge_once_during_failover(
+    client: AsyncClient, real: dict[str, RealProcessor], database_engine: Engine, mode: str
+) -> None:
+    def approved() -> int:
+        return sum(list(p.ledger().values()).count("APPROVED") for p in real.values())
+
+    await real["b"].set_fault({"mode": mode})
+    before = approved()
+    request = await new_request(client)
+    responses = await asyncio.gather(*(pay(client, request) for _ in range(100)))
+    assert Counter(response.status_code for response in responses) == {201: 1, 200: 99}
+    payment = (await pay(client, request)).json()
+    assert (payment["status"], payment["processor"]) == ("SUCCEEDED", "Processor C")
+    assert payment["attempt_count"] == 2
+    assert approved() == before + 1, "the card must be charged exactly once"
+    check_against_ledgers(database_engine, real.values(), [payment["payment_id"]])
+
+
+@pytest.mark.parametrize("routing_policy", [RoutingPolicy.LOWEST_COST])
+async def test_more_payments_than_one_processor_can_take(
     client: AsyncClient, real: dict[str, RealProcessor], database_engine: Engine
 ) -> None:
-    """Refused payments fail for now. Milestones 4 and 5 will send them to A or C instead."""
+    """B can take 10 at once. The others go to C or A, and fail only if all three are full."""
     requests = [await new_request(client) for _ in range(50)]
     responses = await asyncio.gather(*(pay(client, request) for request in requests))
     payments = [response.json() for response in responses]
 
     statuses = Counter(payment["status"] for payment in payments)
-    assert set(statuses) == {"SUCCEEDED", "FAILED"}
-    assert statuses["SUCCEEDED"] >= 10
-    failures = {payment["failure_code"] for payment in payments if payment["status"] == "FAILED"}
-    assert failures == {"OVERLOADED"}
+    assert set(statuses) <= {"SUCCEEDED", "FAILED"}
+    assert statuses["SUCCEEDED"] > 10
+    for payment in payments:
+        if payment["status"] == "FAILED":
+            assert (payment["failure_code"], payment["attempt_count"]) == ("OVERLOADED", 3)
+    used = {payment["processor"] for payment in payments if payment["status"] == "SUCCEEDED"}
+    assert "Processor B" in used and len(used) > 1
     check_against_ledgers(
         database_engine, real.values(), [payment["payment_id"] for payment in payments]
     )

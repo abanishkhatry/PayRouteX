@@ -64,21 +64,25 @@ async def pay_together(client: AsyncClient, *cards: str) -> list[dict[str, Any]]
 
 
 async def explained(client: AsyncClient, payment: dict[str, Any]) -> dict[str, Any]:
-    """The payment's routing decision, after checking that what was saved explains the choice."""
+    """The payment's first routing decision, after checking that what was saved explains every
+    choice made for it."""
     url = f"/api/v1/payments/{payment['payment_id']}"
-    (decision,) = (await client.get(f"{url}/routing")).json()
-    (attempt,) = (await client.get(f"{url}/attempts")).json()
-    selected, eligible = decision["selected_processor_id"], decision["eligible_processor_ids"]
-    assert attempt["processor_id"] == selected, "the decision was not followed"
-    assert eligible == ELIGIBLE[payment["card_profile_id"]]
-    assert decision["excluded_processors"] == {
-        processor_id: ["COUNTRY_NOT_SUPPORTED"]
-        for processor_id in "abc"
-        if processor_id not in eligible
-    }
-    assert selected in eligible
-    assert selected in _best(decision["routing_policy"], eligible, decision["scores"])
-    return dict(decision)
+    decisions = (await client.get(f"{url}/routing")).json()
+    attempts = (await client.get(f"{url}/attempts")).json()
+    tried: list[str] = []
+    for decision, attempt in zip(decisions, attempts, strict=True):
+        selected, eligible = decision["selected_processor_id"], decision["eligible_processor_ids"]
+        assert attempt["processor_id"] == selected, "the decision was not followed"
+        accepting = ELIGIBLE[payment["card_profile_id"]]
+        assert eligible == [id for id in accepting if id not in tried]
+        assert decision["excluded_processors"] == {
+            id: ["ALREADY_TRIED"] if id in tried else ["COUNTRY_NOT_SUPPORTED"]
+            for id in "abc"
+            if id not in eligible
+        }
+        assert selected in _best(decision["routing_policy"], eligible, decision["scores"])
+        tried.append(selected)
+    return dict(decisions[0])
 
 
 def _best(policy: str, eligible: list[str], scores: dict[str, Any] | None) -> set[str]:
@@ -167,7 +171,8 @@ async def test_processor_stops_partway_through(
     most: int,
     least: int,
 ) -> None:
-    """Only the policies that look at the measurements move away from it."""
+    """Every payment succeeds through another processor. Only the policies that look at the
+    measurements stop choosing the stopped one first."""
     before = [payment for _ in range(6) for payment in await pay_together(client, *["US-01"] * 3)]
     real[stopped].stop()
     try:
@@ -178,7 +183,8 @@ async def test_processor_stops_partway_through(
     chosen = [(await explained(client, payment))["selected_processor_id"] for payment in after]
     assert least <= chosen.count(stopped) <= most
     for payment, processor_id in zip(after, chosen, strict=True):
-        assert (payment["status"] == "SUCCEEDED") == (processor_id != stopped)
+        assert payment["status"] == "SUCCEEDED"
+        assert payment["attempt_count"] == (2 if processor_id == stopped else 1)
     check_against_ledgers(
         database_engine, real.values(), [payment["payment_id"] for payment in before + after]
     )

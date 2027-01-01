@@ -85,9 +85,22 @@ def test_each_reason(processor: ProcessorProfile, reason: ExclusionReason) -> No
 def test_every_reason_is_given_not_only_the_first() -> None:
     nothing = frozenset[str]()
     useless = ProcessorProfile("a", False, nothing, nothing, nothing, 0, Decimal(0), 1)
-    result = check_eligibility(US_VISA, [useless])
+    result = check_eligibility(US_VISA, [useless], tried=["a"])
     assert result.eligible == ()
     assert set(result.excluded["a"]) == set(ExclusionReason)
+
+
+@pytest.mark.parametrize("policy", RoutingPolicy)
+def test_a_tried_processor_is_never_selected_again(policy: RoutingPolicy) -> None:
+    router = PaymentRouter()
+    tried: list[str] = []
+    for _ in PROCESSORS:
+        route = router.route(RoutingRules(policy), US_VISA, PROCESSORS, STATS, tried=tried)
+        assert route.selected is not None
+        assert route.eligibility.excluded == dict.fromkeys(tried, (ExclusionReason.ALREADY_TRIED,))
+        tried.append(route.selected)
+    assert set(tried) == {"a", "b", "c"}
+    assert router.route(RoutingRules(policy), US_VISA, PROCESSORS, STATS, tried).selected is None
 
 
 def test_no_processors() -> None:

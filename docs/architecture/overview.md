@@ -29,7 +29,9 @@
 ## Processor calls
 - The adapter turns every reply into approved, declined, not charged or unknown, so that decision is made in one place. It never retries.
 - The attempt is saved as `DISPATCHING` before the call, and its ID is the key sent to the processor.
-- Until Milestones 5 and 6: "not charged" ends the payment, and `UNKNOWN` or interrupted payments stay as they are.
+- **Failover:** after a refusal that may be retried, the refusal, the new routing decision and the next attempt are saved in one transaction, and then the next processor is called. Each processor is asked at most once per payment, and at most `MAX_PAYMENT_ATTEMPTS` (3) are asked. The payment stays `PROCESSING`.
+- Nothing follows an unclear result. If our code tried anyway, the partial unique index would refuse the second attempt before anyone is called.
+- Until Milestone 6: `UNKNOWN` or interrupted payments stay as they are.
 - `tests/integration/test_payments_end_to_end.py` runs real processors under every fault and compares our database with their ledgers.
 
 ## Routing

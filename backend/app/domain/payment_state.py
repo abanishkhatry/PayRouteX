@@ -33,7 +33,13 @@ ALLOWED_TRANSITIONS: Mapping[PaymentStatus, frozenset[PaymentStatus]] = MappingP
             }
         ),
         PaymentStatus.PROCESSING: frozenset(
-            {PaymentStatus.SUCCEEDED, PaymentStatus.FAILED, PaymentStatus.UNKNOWN}
+            {
+                PaymentStatus.SUCCEEDED,
+                PaymentStatus.FAILED,
+                PaymentStatus.UNKNOWN,
+                # Moving to another processor, after the last one surely did not charge.
+                PaymentStatus.PROCESSING,
+            }
         ),
         # The only way out is to investigate. Trying again from here could charge twice.
         PaymentStatus.UNKNOWN: frozenset({PaymentStatus.RECONCILING}),

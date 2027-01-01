@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.orm import Session
@@ -67,21 +68,24 @@ async def metrics() -> AsyncIterator[ProcessorMetrics]:
 
 
 @pytest.fixture
-async def client(
+async def app(
     processors: PretendProcessors,
     routing_policy: RoutingPolicy,
     metrics: ProcessorMetrics,
     database_engine: Engine,
-) -> AsyncIterator[AsyncClient]:
-    """Calls the real app, with the test database and pretend processors."""
+) -> AsyncIterator[FastAPI]:
+    """The real app, with the test database and pretend processors."""
     set_routing_policy(database_engine, routing_policy)
     app = create_app()
-    async with (
-        app.router.lifespan_context(app),
-        AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
-    ):
+    async with app.router.lifespan_context(app):
         app.state.processors = processors
         app.state.processor_metrics = metrics
+        yield app
+
+
+@pytest.fixture
+async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
         yield client
 
 

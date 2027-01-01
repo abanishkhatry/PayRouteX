@@ -8,7 +8,7 @@ processor, not that it is available or that the charge will succeed.
 
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from enum import StrEnum
@@ -38,6 +38,8 @@ class ExclusionReason(StrEnum):
     COUNTRY_NOT_SUPPORTED = "COUNTRY_NOT_SUPPORTED"
     NETWORK_NOT_SUPPORTED = "NETWORK_NOT_SUPPORTED"
     CURRENCY_NOT_SUPPORTED = "CURRENCY_NOT_SUPPORTED"
+    # It already refused this payment.
+    ALREADY_TRIED = "ALREADY_TRIED"
 
 
 @dataclass(frozen=True)
@@ -153,9 +155,10 @@ class PaymentRouter:
         payment: PaymentProfile,
         processors: Sequence[ProcessorProfile],
         stats: Mapping[str, ProcessorStats] | None = None,
+        tried: Collection[str] = (),
     ) -> Route:
         """The stats are None if unavailable. Ties go to the first processor."""
-        eligibility = check_eligibility(payment, processors)
+        eligibility = check_eligibility(payment, processors, tried)
         eligible = [processor for processor in processors if processor.id in eligibility.eligible]
         selected: str | None
         scores: dict[str, Any] | None
@@ -277,12 +280,15 @@ def _weighted(
 
 
 def check_eligibility(
-    payment: PaymentProfile, processors: Sequence[ProcessorProfile]
+    payment: PaymentProfile,
+    processors: Sequence[ProcessorProfile],
+    tried: Collection[str] = (),
 ) -> Eligibility:
+    """Those in "tried" were already asked for this payment."""
     eligible: list[str] = []
     excluded: dict[str, tuple[ExclusionReason, ...]] = {}
     for processor in processors:
-        reasons = _reasons_to_exclude(payment, processor)
+        reasons = _reasons_to_exclude(payment, processor, tried)
         if reasons:
             excluded[processor.id] = reasons
         else:
@@ -291,7 +297,7 @@ def check_eligibility(
 
 
 def _reasons_to_exclude(
-    payment: PaymentProfile, processor: ProcessorProfile
+    payment: PaymentProfile, processor: ProcessorProfile, tried: Collection[str]
 ) -> tuple[ExclusionReason, ...]:
     checks = (
         (processor.enabled, ExclusionReason.DISABLED),
@@ -301,5 +307,6 @@ def _reasons_to_exclude(
         ),
         (payment.network in processor.networks, ExclusionReason.NETWORK_NOT_SUPPORTED),
         (payment.currency in processor.currencies, ExclusionReason.CURRENCY_NOT_SUPPORTED),
+        (processor.id not in tried, ExclusionReason.ALREADY_TRIED),
     )
     return tuple(reason for passed, reason in checks if not passed)
