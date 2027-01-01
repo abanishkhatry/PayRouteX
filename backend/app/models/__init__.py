@@ -11,6 +11,7 @@ from app.models.payment import (
     RoutingDecision,
 )
 from app.models.processor import Processor
+from app.models.routing import RoutingSettings
 
 __all__ = [
     "Base",
@@ -24,4 +25,5 @@ __all__ = [
     "Processor",
     "Product",
     "RoutingDecision",
+    "RoutingSettings",
 ]

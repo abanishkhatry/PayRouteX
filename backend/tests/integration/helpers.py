@@ -4,12 +4,32 @@ from typing import Any
 from uuid import uuid4
 
 from redis.asyncio import Redis
+from sqlalchemy import Engine, update
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.models import Order, Payment
+from app.domain.routing import RoutingPolicy
+from app.models import Order, Payment, RoutingSettings
 from app.processors.adapter import Charge, ChargeOutcome, ChargeResult
 from app.services.processor_metrics import ProcessorMetrics
+
+ADMIN = {"X-Admin-Token": "test-only-backend-admin-token"}
+
+
+def set_routing_policy(engine: Engine, policy: RoutingPolicy) -> None:
+    """Also puts the weights back to the ones the migration sets."""
+    with Session(engine) as session:
+        session.execute(
+            update(RoutingSettings).values(
+                policy=policy,
+                success_weight=0.4,
+                approval_weight=0.2,
+                latency_weight=0.2,
+                cost_weight=0.1,
+                load_weight=0.1,
+            )
+        )
+        session.commit()
 
 
 def new_order(session: Session) -> Order:

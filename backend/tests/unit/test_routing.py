@@ -12,6 +12,7 @@ from app.domain.routing import (
     ProcessorProfile,
     ProcessorStats,
     RoutingPolicy,
+    RoutingRules,
     RoutingWeights,
     check_eligibility,
 )
@@ -95,8 +96,9 @@ def test_no_processors() -> None:
 
 
 def choices(policy: RoutingPolicy, *payments: PaymentProfile) -> list[str | None]:
-    router = PaymentRouter(policy)
-    return [router.route(payment, PROCESSORS).selected for payment in payments]
+    router = PaymentRouter()
+    rules = RoutingRules(policy)
+    return [router.route(rules, payment, PROCESSORS).selected for payment in payments]
 
 
 def test_round_robin_takes_turns() -> None:
@@ -112,9 +114,15 @@ def test_round_robin_shares_fairly_when_cards_are_mixed() -> None:
 
 
 def test_round_robin_skips_a_disabled_processor() -> None:
-    router = PaymentRouter(RoutingPolicy.ROUND_ROBIN)
+    router = PaymentRouter()
+    rules = RoutingRules(RoutingPolicy.ROUND_ROBIN)
     processors = [A, replace(B, enabled=False), C]
-    assert [router.route(US_VISA, processors).selected for _ in range(4)] == ["a", "c", "a", "c"]
+    assert [router.route(rules, US_VISA, processors).selected for _ in range(4)] == [
+        "a",
+        "c",
+        "a",
+        "c",
+    ]
 
 
 def test_lowest_cost() -> None:
@@ -126,9 +134,10 @@ def test_lowest_cost_depends_on_the_amount() -> None:
     """A fixed fee is better for large payments, and a percentage for small ones."""
     fixed = replace(A, base_fee_minor=50, percentage_fee=Decimal(0))
     percentage = replace(B, base_fee_minor=0, percentage_fee=Decimal(5))
-    router = PaymentRouter(RoutingPolicy.LOWEST_COST)
+    router = PaymentRouter()
+    rules = RoutingRules(RoutingPolicy.LOWEST_COST)
     selected = [
-        router.route(replace(US_VISA, amount_minor=amount), [fixed, percentage]).selected
+        router.route(rules, replace(US_VISA, amount_minor=amount), [fixed, percentage]).selected
         for amount in (999, 1000, 1001)
     ]
     # At exactly $10 both cost 50 cents, and the first one wins.
@@ -136,13 +145,15 @@ def test_lowest_cost_depends_on_the_amount() -> None:
 
 
 def test_lowest_cost_ignores_a_cheaper_processor_that_is_excluded() -> None:
-    route = PaymentRouter(RoutingPolicy.LOWEST_COST).route(NEPALI_VISA, PROCESSORS)
+    route = PaymentRouter().route(RoutingRules(RoutingPolicy.LOWEST_COST), NEPALI_VISA, PROCESSORS)
     assert route.scores == {"processors": {"c": {"fee_minor": 32.0}}}
 
 
 @pytest.mark.parametrize("policy", RoutingPolicy)
 def test_no_policy_selects_anyone_when_nobody_is_eligible(policy: RoutingPolicy) -> None:
-    route = PaymentRouter(policy).route(replace(US_VISA, issuer_country="FR"), PROCESSORS)
+    route = PaymentRouter().route(
+        RoutingRules(policy), replace(US_VISA, issuer_country="FR"), PROCESSORS
+    )
     assert (route.policy, route.selected, route.scores) == (policy, None, None)
     assert set(route.eligibility.excluded) == {"a", "b", "c"}
 
@@ -169,7 +180,7 @@ STATS = {"a": healthy(115), "b": healthy(214), "c": healthy(337)}
 def choose(
     policy: RoutingPolicy, stats: dict[str, ProcessorStats] | None, **options: Any
 ) -> tuple[str | None, dict[str, Any]]:
-    route = PaymentRouter(policy, **options).route(US_VISA, PROCESSORS, stats)
+    route = PaymentRouter().route(RoutingRules(policy, **options), US_VISA, PROCESSORS, stats)
     assert route.scores is not None
     return route.selected, route.scores
 
@@ -233,13 +244,16 @@ def test_processor_with_the_fewest_results_goes_first_until_all_have_enough(
     assert (selected, scores["fallback"]) == ("c", "NOT_ENOUGH_DATA")
     assert scores["processors"]["c"] == {"recent_requests": 4}
     # A processor that cannot take the payment does not matter.
-    route = PaymentRouter(policy).route(INDIAN_VISA, PROCESSORS, STATS | {"a": healthy(requests=0)})
+    route = PaymentRouter().route(
+        RoutingRules(policy), INDIAN_VISA, PROCESSORS, STATS | {"a": healthy(requests=0)}
+    )
     assert route.scores is not None and "fallback" not in route.scores
 
 
 @pytest.mark.parametrize("policy", [RoutingPolicy.LOWEST_LATENCY, RoutingPolicy.WEIGHTED])
 def test_processors_take_turns_without_stats(policy: RoutingPolicy) -> None:
-    router = PaymentRouter(policy)
-    routes = [router.route(US_VISA, PROCESSORS, None) for _ in range(4)]
+    router = PaymentRouter()
+    rules = RoutingRules(policy)
+    routes = [router.route(rules, US_VISA, PROCESSORS, None) for _ in range(4)]
     assert [route.selected for route in routes] == ["a", "b", "c", "a"]
     assert routes[0].scores == {"fallback": "NO_METRICS"}

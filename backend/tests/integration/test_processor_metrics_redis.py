@@ -8,12 +8,13 @@ from uuid import uuid4
 import pytest
 from httpx import ASGITransport, AsyncClient
 from redis.asyncio import Redis
+from sqlalchemy import Engine
 
-from app.domain.routing import PaymentRouter, ProcessorStats, RoutingPolicy
+from app.domain.routing import ProcessorStats, RoutingPolicy
 from app.main import create_app
 from app.processors.adapter import ChargeOutcome, ChargeResult
 from app.services.processor_metrics import ProcessorMetrics
-from tests.integration.helpers import PretendProcessors, private_metrics
+from tests.integration.helpers import ADMIN, PretendProcessors, private_metrics, set_routing_policy
 from tests.integration.real_processor import free_port
 
 pytestmark = pytest.mark.integration
@@ -150,7 +151,10 @@ async def stopped_server() -> AsyncIterator[int]:
 @pytest.mark.parametrize("policy", [RoutingPolicy.ROUND_ROBIN, RoutingPolicy.WEIGHTED])
 @pytest.mark.parametrize("broken_redis", [stopped_server, silent_server])
 async def test_payments_work_without_redis(
-    processors: PretendProcessors, broken_redis: Any, policy: RoutingPolicy
+    processors: PretendProcessors,
+    broken_redis: Any,
+    policy: RoutingPolicy,
+    database_engine: Engine,
 ) -> None:
     app = create_app()
     async with (
@@ -162,11 +166,13 @@ async def test_payments_work_without_redis(
         metrics = ProcessorMetrics(redis)
         app.state.processors = processors
         app.state.processor_metrics = metrics
-        app.state.payment_router = PaymentRouter(policy)
+        set_routing_policy(database_engine, policy)
         started = time.monotonic()
         payment = await pay(client)
         assert payment["status"] == "SUCCEEDED"
         # Three waits of 0.2 seconds at most, plus the payment itself.
         assert time.monotonic() - started < 1
         assert await metrics.read(["a"]) is None
+        shown = await client.get("/api/v1/admin/processors/a/metrics", headers=ADMIN)
+        assert shown.status_code == 503
         await redis.aclose()

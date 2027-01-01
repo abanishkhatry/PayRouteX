@@ -11,10 +11,10 @@ from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.domain.routing import PaymentRouter, RoutingPolicy
+from app.domain.routing import RoutingPolicy
 from app.main import create_app
 from app.services.processor_metrics import ProcessorMetrics
-from tests.integration.helpers import PretendProcessors, private_metrics
+from tests.integration.helpers import ADMIN, PretendProcessors, private_metrics, set_routing_policy
 
 TEST_DATABASE = "payroutex_test"
 
@@ -39,6 +39,7 @@ def database_engine(alembic_config: Config) -> Iterator[Engine]:
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("DATABASE_URL", test_url.render_as_string(hide_password=False))
+        patch.setenv("ADMIN_TOKEN", ADMIN["X-Admin-Token"])
         get_settings.cache_clear()
         command.upgrade(alembic_config, "head")
         engine = create_engine(test_url)
@@ -54,7 +55,7 @@ def processors() -> PretendProcessors:
 
 @pytest.fixture
 def routing_policy() -> RoutingPolicy:
-    """The policy "client" uses, whatever your .env says. A test can choose another with
+    """The policy "client" starts with. A test can choose another with
     @pytest.mark.parametrize("routing_policy", [...])."""
     return RoutingPolicy.ROUND_ROBIN
 
@@ -67,9 +68,13 @@ async def metrics() -> AsyncIterator[ProcessorMetrics]:
 
 @pytest.fixture
 async def client(
-    processors: PretendProcessors, routing_policy: RoutingPolicy, metrics: ProcessorMetrics
+    processors: PretendProcessors,
+    routing_policy: RoutingPolicy,
+    metrics: ProcessorMetrics,
+    database_engine: Engine,
 ) -> AsyncIterator[AsyncClient]:
     """Calls the real app, with the test database and pretend processors."""
+    set_routing_policy(database_engine, routing_policy)
     app = create_app()
     async with (
         app.router.lifespan_context(app),
@@ -77,7 +82,6 @@ async def client(
     ):
         app.state.processors = processors
         app.state.processor_metrics = metrics
-        app.state.payment_router = PaymentRouter(routing_policy)
         yield client
 
 

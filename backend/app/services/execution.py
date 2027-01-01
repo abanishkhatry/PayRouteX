@@ -28,6 +28,7 @@ from app.domain.routing import (
     ProcessorProfile,
     ProcessorStats,
     Route,
+    RoutingRules,
 )
 from app.models import (
     CardProfile,
@@ -38,6 +39,7 @@ from app.models import (
     PaymentEvent,
     Processor,
     RoutingDecision,
+    RoutingSettings,
 )
 from app.processors.adapter import Charge, ChargeOutcome, ChargeResult, ProcessorAdapter
 from app.services.processor_metrics import ProcessorMetrics
@@ -83,11 +85,11 @@ async def execute_payment(
     payment_id: UUID,
 ) -> None:
     """Charge a PENDING payment. Does nothing if another request got to it first."""
-    available = await _load_processors(session)
+    rules, available = await _load_routing(session)
     stats = None
-    if payment_router.uses_stats:
+    if rules.uses_stats:
         stats = await metrics.read([processor.id for processor in available])
-    claim = await _claim(session, payment_router, available, stats, payment_id)
+    claim = await _claim(session, payment_router, rules, available, stats, payment_id)
     if claim is None:
         return
     # No transaction is open here, so a slow processor does not hold a database connection.
@@ -101,6 +103,7 @@ async def execute_payment(
 async def _claim(
     session: AsyncSession,
     payment_router: PaymentRouter,
+    rules: RoutingRules,
     available: Sequence[ProcessorProfile],
     stats: Mapping[str, ProcessorStats] | None,
     payment_id: UUID,
@@ -117,6 +120,7 @@ async def _claim(
         return None
 
     route = payment_router.route(
+        rules,
         PaymentProfile(
             issuer_country=card.issuer_country,
             network=card.network,
@@ -189,11 +193,13 @@ async def _claim(
     )
 
 
-async def _load_processors(session: AsyncSession) -> list[ProcessorProfile]:
+async def _load_routing(session: AsyncSession) -> tuple[RoutingRules, list[ProcessorProfile]]:
+    """Read for every payment, so an operator's change applies to the next one."""
+    rules = (await session.scalars(select(RoutingSettings))).one().rules()
     processors = (await session.scalars(select(Processor).order_by(Processor.id))).all()
     # Ends the transaction, so none is open while we wait for Redis.
     await session.commit()
-    return [
+    return rules, [
         ProcessorProfile(
             id=processor.id,
             enabled=processor.enabled,

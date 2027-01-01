@@ -4,15 +4,14 @@ from collections.abc import Sequence
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi import APIRouter, Header, HTTPException, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dependencies import PaymentRouterDep, ProcessorMetricsDep, ProcessorsDep
 from app.core.database import SessionDep
 from app.domain.payment_state import PaymentStatus
-from app.domain.routing import PaymentRouter
 from app.models import Payment, PaymentAttempt, PaymentEvent, Processor, RoutingDecision
-from app.processors.adapter import ProcessorAdapter
 from app.schemas.payment import (
     PaymentAttemptOut,
     PaymentCreate,
@@ -21,7 +20,6 @@ from app.schemas.payment import (
     RoutingDecisionOut,
 )
 from app.services import execution, payments
-from app.services.processor_metrics import ProcessorMetrics
 
 router = APIRouter(prefix="/api/v1/payments", tags=["payments"])
 
@@ -35,26 +33,6 @@ IdempotencyKey = Annotated[
         description="Choose one per payment, and send the same one when retrying.",
     ),
 ]
-
-
-def get_processors(request: Request) -> ProcessorAdapter:
-    adapter: ProcessorAdapter = request.app.state.processors
-    return adapter
-
-
-def get_payment_router(request: Request) -> PaymentRouter:
-    payment_router: PaymentRouter = request.app.state.payment_router
-    return payment_router
-
-
-def get_processor_metrics(request: Request) -> ProcessorMetrics:
-    metrics: ProcessorMetrics = request.app.state.processor_metrics
-    return metrics
-
-
-ProcessorsDep = Annotated[ProcessorAdapter, Depends(get_processors)]
-PaymentRouterDep = Annotated[PaymentRouter, Depends(get_payment_router)]
-ProcessorMetricsDep = Annotated[ProcessorMetrics, Depends(get_processor_metrics)]
 
 
 @router.post(

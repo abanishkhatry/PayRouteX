@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.api import catalog, health, orders, payments
+from app.api import admin, catalog, health, orders, payments
 from app.core.config import Settings, get_settings
 from app.core.correlation import CorrelationMiddleware
 from app.core.database import create_engine
@@ -30,7 +30,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.processors = processors
     app.state.processor_metrics = ProcessorMetrics(redis)
-    app.state.payment_router = PaymentRouter(settings.routing_policy, settings.routing_weights)
+    app.state.payment_router = PaymentRouter()
     app.state.health_checks = {
         "postgres": postgres_check(engine),
         "redis": redis_check(redis),
@@ -54,4 +54,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(catalog.router)
     app.include_router(orders.router)
     app.include_router(payments.router)
+    app.include_router(admin.router)
     return app

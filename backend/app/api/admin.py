@@ -1,0 +1,108 @@
+"""For operators: see how the processors are doing and change how one is chosen. Every endpoint
+needs the admin token."""
+
+import logging
+import secrets
+from collections.abc import Sequence
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.security import APIKeyHeader
+from sqlalchemy import select, update
+
+from app.api.dependencies import ProcessorMetricsDep
+from app.core.config import Settings
+from app.core.database import SessionDep
+from app.domain.routing import ProcessorStats
+from app.models import Processor, RoutingSettings
+from app.schemas.admin import (
+    ProcessorMetricsOut,
+    ProcessorOut,
+    RoutingPolicyOut,
+    RoutingPolicyUpdate,
+    Weights,
+)
+
+logger = logging.getLogger(__name__)
+
+# auto_error=False lets us answer 401 ourselves when the header is missing.
+admin_token = APIKeyHeader(name="X-Admin-Token", auto_error=False)
+
+
+def require_admin(request: Request, token: Annotated[str | None, Depends(admin_token)]) -> None:
+    settings: Settings = request.app.state.settings
+    expected = settings.admin_token
+    # Without a token in the settings, nobody gets in. compare_digest takes the same time however
+    # much matches, so timing gives nothing away.
+    if (
+        expected is None
+        or token is None
+        or not secrets.compare_digest(token.encode(), expected.get_secret_value().encode())
+    ):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing or wrong admin token")
+
+
+router = APIRouter(
+    prefix="/api/v1/admin",
+    tags=["admin"],
+    dependencies=[Depends(require_admin)],
+    responses={401: {"description": "Missing or wrong admin token"}},
+)
+
+
+@router.get("/routing-policy")
+async def get_routing_policy(session: SessionDep) -> RoutingPolicyOut:
+    return _policy_out((await session.scalars(select(RoutingSettings))).one())
+
+
+@router.put("/routing-policy")
+async def change_routing_policy(body: RoutingPolicyUpdate, session: SessionDep) -> RoutingPolicyOut:
+    """The next payment uses the new policy. Payments already being charged are not affected."""
+    values: dict[str, object] = {"policy": body.policy}
+    if body.weights is not None:
+        for name, weight in body.weights.model_dump().items():
+            values[f"{name}_weight"] = weight
+    settings = (
+        await session.scalars(update(RoutingSettings).values(**values).returning(RoutingSettings))
+    ).one()
+    await session.commit()
+    logger.info("Routing policy changed", extra={"routing_policy": settings.policy})
+    return _policy_out(settings)
+
+
+@router.get("/processors", response_model=list[ProcessorOut])
+async def list_processors(session: SessionDep) -> Sequence[Processor]:
+    return (await session.scalars(select(Processor).order_by(Processor.id))).all()
+
+
+@router.get(
+    "/processors/{processor_id}/metrics",
+    response_model=ProcessorMetricsOut,
+    responses={
+        404: {"description": "Unknown processor"},
+        503: {"description": "The measurements are unavailable"},
+    },
+)
+async def get_processor_metrics(
+    processor_id: str, session: SessionDep, metrics: ProcessorMetricsDep
+) -> ProcessorStats:
+    found = await session.scalar(select(Processor.id).where(Processor.id == processor_id))
+    # Ends the transaction, so none is open while we wait for Redis.
+    await session.commit()
+    if found is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Processor not found")
+    stats = await metrics.read([processor_id])
+    if stats is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "The measurements are unavailable right now"
+        )
+    return stats[processor_id]
+
+
+def _policy_out(settings: RoutingSettings) -> RoutingPolicyOut:
+    rules = settings.rules()
+    return RoutingPolicyOut(
+        policy=rules.policy,
+        weights=Weights.model_validate(rules.weights),
+        updated_at=settings.updated_at,
+    )

@@ -104,6 +104,18 @@ class RoutingWeights:
     load: float = 0.1
 
 
+@dataclass(frozen=True)
+class RoutingRules:
+    """How to choose, as an operator set it."""
+
+    policy: RoutingPolicy
+    weights: RoutingWeights = RoutingWeights()
+
+    @property
+    def uses_stats(self) -> bool:
+        return self.policy in (RoutingPolicy.LOWEST_LATENCY, RoutingPolicy.WEIGHTED)
+
+
 class Fallback(StrEnum):
     """Why a policy that needs measurements chose in another way."""
 
@@ -126,21 +138,16 @@ class Route:
 
 
 class PaymentRouter:
-    def __init__(self, policy: RoutingPolicy, weights: RoutingWeights | None = None) -> None:
-        self.policy = policy
-        self.weights = weights or RoutingWeights()
+    def __init__(self) -> None:
         # How many turns each group of processors has had. Each group has its own count: with a
         # shared one, US and Indian cards arriving alternately could keep hitting the same
         # processor. It is only in memory, because losing it makes the sharing slightly uneven
         # and nothing worse.
         self._turns: Counter[tuple[str, ...]] = Counter()
 
-    @property
-    def uses_stats(self) -> bool:
-        return self.policy in (RoutingPolicy.LOWEST_LATENCY, RoutingPolicy.WEIGHTED)
-
     def route(
         self,
+        rules: RoutingRules,
         payment: PaymentProfile,
         processors: Sequence[ProcessorProfile],
         stats: Mapping[str, ProcessorStats] | None = None,
@@ -152,20 +159,20 @@ class PaymentRouter:
         scores: dict[str, Any] | None
         if not eligible:
             selected, scores = None, None
-        elif self.policy is RoutingPolicy.ROUND_ROBIN:
+        elif rules.policy is RoutingPolicy.ROUND_ROBIN:
             selected, scores = self._take_turns(eligibility.eligible), None
-        elif self.policy is RoutingPolicy.LOWEST_COST:
+        elif rules.policy is RoutingPolicy.LOWEST_COST:
             selected, scores = _lowest_cost(payment, eligible)
         elif stats is None:
             selected = self._take_turns(eligibility.eligible)
             scores = {"fallback": Fallback.NO_METRICS}
         elif any(stats[processor.id].requests < MIN_RESULTS for processor in eligible):
             selected, scores = self._gather_data(eligible, stats)
-        elif self.policy is RoutingPolicy.LOWEST_LATENCY:
+        elif rules.policy is RoutingPolicy.LOWEST_LATENCY:
             selected, scores = _lowest_latency(eligible, stats)
         else:
-            selected, scores = _weighted(payment, eligible, stats, self.weights)
-        return Route(self.policy, eligibility, selected, scores)
+            selected, scores = _weighted(payment, eligible, stats, rules.weights)
+        return Route(rules.policy, eligibility, selected, scores)
 
     def _take_turns(self, processor_ids: tuple[str, ...]) -> str:
         selected = processor_ids[self._turns[processor_ids] % len(processor_ids)]

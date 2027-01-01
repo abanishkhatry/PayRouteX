@@ -17,11 +17,11 @@ from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
-from app.domain.routing import PaymentRouter, RoutingPolicy
+from app.domain.routing import RoutingPolicy
 from app.main import create_app
 from app.models import Payment, PaymentAttempt
 from app.processors.adapter import HttpProcessorAdapter
-from tests.integration.helpers import private_metrics
+from tests.integration.helpers import private_metrics, set_routing_policy
 from tests.integration.real_processor import RealProcessor, running
 
 pytestmark = pytest.mark.integration
@@ -45,7 +45,6 @@ def real(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, RealPro
 async def app_using(
     processors: Iterable[RealProcessor],
     timeout_seconds: float,
-    routing_policy: RoutingPolicy = RoutingPolicy.ROUND_ROBIN,
 ) -> AsyncIterator[AsyncClient]:
     app = create_app()
     adapter = HttpProcessorAdapter(
@@ -60,16 +59,16 @@ async def app_using(
     ):
         app.state.processors = adapter
         app.state.processor_metrics = metrics
-        app.state.payment_router = PaymentRouter(routing_policy)
         yield client
     await adapter.aclose()
 
 
 @pytest.fixture
 async def client(
-    real: dict[str, RealProcessor], routing_policy: RoutingPolicy
+    real: dict[str, RealProcessor], routing_policy: RoutingPolicy, database_engine: Engine
 ) -> AsyncIterator[AsyncClient]:
-    async with app_using(real.values(), 1, routing_policy) as client:
+    set_routing_policy(database_engine, routing_policy)
+    async with app_using(real.values(), timeout_seconds=1) as client:
         yield client
     for processor in real.values():
         await processor.set_fault(None)
