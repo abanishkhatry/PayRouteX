@@ -35,7 +35,7 @@ def test_short_admin_token_stops_startup_without_being_printed(
 
 def test_lease_must_outlast_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PROCESSOR_TOTAL_TIMEOUT_SECONDS", "20")
-    with pytest.raises(ValidationError, match="ATTEMPT_LEASE_SECONDS must be at least twice"):
+    with pytest.raises(ValidationError, match="ATTEMPT_LEASE_SECONDS must be at least 3 times"):
         Settings()
-    monkeypatch.setenv("ATTEMPT_LEASE_SECONDS", "40")
-    assert Settings().attempt_lease_seconds == 40
+    monkeypatch.setenv("ATTEMPT_LEASE_SECONDS", "60")
+    assert Settings().attempt_lease_seconds == 60

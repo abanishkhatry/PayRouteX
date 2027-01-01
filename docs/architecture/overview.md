@@ -85,7 +85,9 @@
 - A payment that becomes `UNKNOWN` gets a row in `reconciliation_jobs` and a message in `outbox_events`, in the same transaction. `payment_status.py` is the only place that changes a status, so neither an unclear answer nor an expired lease can skip this. Each attempt can have only one job.
 - The job says whether the payment has been settled. The message only says that workers must be told, and contains nothing but the job's ID.
 - "No charge" counts only if the processor has recorded it as final for that key, or if we never opened a connection and so sent nothing. Otherwise a delayed original request could still charge after we fail over.
-- Reconciliation looks up the original key. If there is no record, it resends to the same processor with the same key.
+- `app/services/reconciliation.py` works on one job: claim it (job `RUNNING` with a lease, payment `RECONCILING`), look up the original key at the original processor with no transaction open, then save the answer. The payment's version guards that last step, so a worker that lost its job changes nothing.
+- If the processor has no record, the charge is sent again to the same processor with the same key, but only within `LATE_CHARGE_LIMIT_SECONDS` (10 minutes) of the original attempt. The same limit applies to trying another processor after a confirmed "not charged". After that, we only look.
+- If the resend cannot connect, that proves nothing about the original request, so the payment stays unclear.
 - Checks back off and then set `requires_manual_review`; the payment stays unresolved. Open breakers block new payments, not reconciliation.
 - **Redis down:** round robin over eligible processors, with a small in-process concurrency cap. **Postgres down:** no new charges.
 

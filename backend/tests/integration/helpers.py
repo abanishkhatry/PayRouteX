@@ -89,6 +89,10 @@ class PretendProcessors:
         # Different results for some processors, by ID.
         self.results: dict[str, ChargeResult] = {}
         self.calls: list[tuple[str, Charge]] = []
+        # What they say about an earlier charge. None means that they have no record of it.
+        self.recorded: ChargeResult | None = None
+        self.look_ups: list[tuple[str, Charge]] = []
+        self.during_look_up: Callable[[], Awaitable[None]] | None = None
         # Runs during the call, to look at or change things at that moment.
         self.during_call: Callable[[], Awaitable[None]] | None = None
 
@@ -99,4 +103,7 @@ class PretendProcessors:
         return self.results.get(processor_id, self.result)
 
     async def look_up(self, processor_id: str, charge: Charge) -> ChargeResult | None:
-        raise NotImplementedError
+        self.look_ups.append((processor_id, charge))
+        if self.during_look_up is not None:
+            await self.during_look_up()
+        return self.recorded

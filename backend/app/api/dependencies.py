@@ -3,28 +3,11 @@
 from typing import Annotated
 
 from fastapi import Depends, Request
+from starlette.datastructures import State
 
-from app.core.config import Settings
-from app.domain.routing import PaymentRouter
-from app.processors.adapter import ProcessorAdapter
 from app.services.circuit_breaker import CircuitBreakers
-from app.services.leases import LeaseTerms
+from app.services.execution import PaymentTools
 from app.services.processor_metrics import ProcessorMetrics
-
-
-def get_app_settings(request: Request) -> Settings:
-    settings: Settings = request.app.state.settings
-    return settings
-
-
-def get_processors(request: Request) -> ProcessorAdapter:
-    adapter: ProcessorAdapter = request.app.state.processors
-    return adapter
-
-
-def get_payment_router(request: Request) -> PaymentRouter:
-    payment_router: PaymentRouter = request.app.state.payment_router
-    return payment_router
 
 
 def get_processor_metrics(request: Request) -> ProcessorMetrics:
@@ -37,14 +20,21 @@ def get_breakers(request: Request) -> CircuitBreakers:
     return breakers
 
 
-def get_lease_terms(request: Request) -> LeaseTerms:
-    terms: LeaseTerms = request.app.state.lease_terms
-    return terms
+def payment_tools(state: State) -> PaymentTools:
+    return PaymentTools(
+        processors=state.processors,
+        payment_router=state.payment_router,
+        metrics=state.processor_metrics,
+        breakers=state.breakers,
+        lease=state.lease_terms,
+        max_attempts=state.settings.max_payment_attempts,
+    )
 
 
-SettingsDep = Annotated[Settings, Depends(get_app_settings)]
-ProcessorsDep = Annotated[ProcessorAdapter, Depends(get_processors)]
-PaymentRouterDep = Annotated[PaymentRouter, Depends(get_payment_router)]
+def get_payment_tools(request: Request) -> PaymentTools:
+    return payment_tools(request.app.state)
+
+
 ProcessorMetricsDep = Annotated[ProcessorMetrics, Depends(get_processor_metrics)]
 BreakersDep = Annotated[CircuitBreakers, Depends(get_breakers)]
-LeaseTermsDep = Annotated[LeaseTerms, Depends(get_lease_terms)]
+PaymentToolsDep = Annotated[PaymentTools, Depends(get_payment_tools)]

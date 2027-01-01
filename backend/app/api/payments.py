@@ -8,14 +8,7 @@ from fastapi import APIRouter, Header, HTTPException, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import (
-    BreakersDep,
-    LeaseTermsDep,
-    PaymentRouterDep,
-    ProcessorMetricsDep,
-    ProcessorsDep,
-    SettingsDep,
-)
+from app.api.dependencies import PaymentToolsDep
 from app.core.database import SessionDep
 from app.domain.payment_state import PaymentStatus
 from app.models import Payment, PaymentAttempt, PaymentEvent, Processor, RoutingDecision
@@ -55,12 +48,7 @@ async def create_payment(
     body: PaymentCreate,
     idempotency_key: IdempotencyKey,
     session: SessionDep,
-    processors: ProcessorsDep,
-    payment_router: PaymentRouterDep,
-    metrics: ProcessorMetricsDep,
-    breakers: BreakersDep,
-    lease: LeaseTermsDep,
-    settings: SettingsDep,
+    tools: PaymentToolsDep,
     response: Response,
 ) -> PaymentOut:
     """Pay for an order. Repeating a request returns the same payment and never charges again.
@@ -96,16 +84,7 @@ async def create_payment(
     # Its ID is noted first, because a rollback makes the session forget the payment's values.
     payment_id = payment.id
     if payment.status == PaymentStatus.PENDING:
-        await execution.execute_payment(
-            session,
-            processors,
-            payment_router,
-            metrics,
-            breakers,
-            payment_id,
-            max_attempts=settings.max_payment_attempts,
-            lease=lease,
-        )
+        await execution.execute_payment(session, tools, payment_id)
 
     if not created:
         response.status_code = status.HTTP_200_OK

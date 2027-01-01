@@ -1,6 +1,7 @@
 """The one place that changes a payment's status, with its order and its history.
 
-A payment that becomes UNKNOWN also gets a follow-up job here, so none can be forgotten.
+A payment that becomes UNKNOWN also gets a follow-up job here, so none can be forgotten, and the
+job is closed here when we know what happened.
 """
 
 from typing import Any
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.payment_state import PaymentStatus, ensure_can_transition, is_final
 from app.models import (
+    JobStatus,
     Order,
     OrderStatus,
     OutboxEvent,
@@ -85,6 +87,8 @@ async def change_payment_status(
         if attempt_id is None:
             raise ValueError("An UNKNOWN payment needs the attempt to ask about")
         _request_reconciliation(session, payment_id, attempt_id)
+    if current is PaymentStatus.RECONCILING and new is not PaymentStatus.UNKNOWN:
+        await _finish_reconciliation(session, payment_id)
     await session.flush()
     return True
 
@@ -98,4 +102,17 @@ def _request_reconciliation(session: AsyncSession, payment_id: UUID, attempt_id:
             event_type=RECONCILIATION_REQUESTED,
             payload={"job_id": str(job_id)},
         )
+    )
+
+
+async def _finish_reconciliation(session: AsyncSession, payment_id: UUID) -> None:
+    # Only one can be running: a payment never has two unclear attempts.
+    await session.execute(
+        update(ReconciliationJob)
+        .where(
+            ReconciliationJob.payment_id == payment_id,
+            ReconciliationJob.status == JobStatus.RUNNING,
+        )
+        .values(status=JobStatus.RESOLVED, lease_owner=None, lease_expires_at=None)
+        .execution_options(synchronize_session=False)
     )

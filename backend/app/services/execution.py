@@ -66,6 +66,18 @@ _RESULTS = {
 
 
 @dataclass(frozen=True)
+class PaymentTools:
+    """What is needed to charge any payment. Requests and workers use the same."""
+
+    processors: ProcessorAdapter
+    payment_router: PaymentRouter
+    metrics: ProcessorMetrics
+    breakers: CircuitBreakers
+    lease: LeaseTerms
+    max_attempts: int
+
+
+@dataclass(frozen=True)
 class _Routing:
     """What is needed to choose a processor."""
 
@@ -94,8 +106,8 @@ class _Choice:
 
 
 @dataclass(frozen=True)
-class _Claim:
-    """What this request needs to remember while it calls the processor."""
+class Claim:
+    """What we need to remember about a payment while we wait for a processor."""
 
     payment_id: UUID
     order_id: UUID
@@ -104,6 +116,8 @@ class _Claim:
     attempt_id: UUID
     # Every processor asked for this payment, in order. The last one is being asked now.
     tried: tuple[str, ...]
+    # PROCESSING while charging, or RECONCILING while finding out what happened earlier.
+    status: PaymentStatus = PaymentStatus.PROCESSING
 
     @property
     def processor_id(self) -> str:
@@ -120,45 +134,55 @@ class _Claim:
         )
 
 
-async def execute_payment(
-    session: AsyncSession,
-    processors: ProcessorAdapter,
-    payment_router: PaymentRouter,
-    metrics: ProcessorMetrics,
-    breakers: CircuitBreakers,
-    payment_id: UUID,
-    *,
-    max_attempts: int,
-    lease: LeaseTerms,
-) -> None:
+async def execute_payment(session: AsyncSession, tools: PaymentTools, payment_id: UUID) -> None:
     """Charge a PENDING payment. Does nothing if another request got to it first."""
     pending = await _load_pending(session, payment_id)
     if pending is None:
         return
-    routing = await _load_routing(session, metrics, breakers)
-    choice = await _choose(payment_router, breakers, routing, pending.profile)
-    claim = await _claim(session, pending, choice, lease)
+    routing = await _load_routing(session, tools)
+    choice = await _choose(tools, routing, pending.profile)
+    claim = await _claim(session, pending, choice, tools.lease)
     if claim is None:
-        await _give_back_test_place(breakers, choice)
+        await _give_back_test_place(tools, choice)
+    await call_processors(session, tools, claim)
+
+
+async def call_processors(session: AsyncSession, tools: PaymentTools, claim: Claim | None) -> None:
+    """Call the processor of this claim, and others after it while that is safe."""
     while claim is not None:
         # No transaction is open here, so a slow processor does not hold a database connection.
-        await metrics.started(claim.processor_id, claim.attempt_id)
-        result = await processors.authorize(claim.processor_id, claim.charge)
-        next_claim = None
-        if _may_try_another(result) and len(claim.tried) < max_attempts:
-            routing = await _load_routing(session, metrics, breakers)
-            choice = await _choose(payment_router, breakers, routing, claim.profile, claim.tried)
-            next_claim = await _fail_over(session, claim, result, choice, lease)
-            if next_claim is None:
-                await _give_back_test_place(breakers, choice)
-        else:
-            await _record(session, claim, result)
+        await tools.metrics.started(claim.processor_id, claim.attempt_id)
+        result = await tools.processors.authorize(claim.processor_id, claim.charge)
+        next_claim = await save_result(session, tools, claim, result)
         # The payment's result is saved first. Measuring is less important and may fail.
         await asyncio.gather(
-            metrics.finished(claim.processor_id, claim.attempt_id, result),
-            breakers.record(claim.processor_id, claim.attempt_id, result),
+            tools.metrics.finished(claim.processor_id, claim.attempt_id, result),
+            tools.breakers.record(claim.processor_id, claim.attempt_id, result),
         )
         claim = next_claim
+
+
+async def save_result(
+    session: AsyncSession,
+    tools: PaymentTools,
+    claim: Claim,
+    result: ChargeResult,
+    *,
+    may_charge: bool = True,
+) -> Claim | None:
+    """Save what happened. Returns the next claim if another processor should be called now.
+
+    With may_charge=False, a payment that was not charged ends here.
+    """
+    if not (may_charge and _may_try_another(result) and len(claim.tried) < tools.max_attempts):
+        await _record(session, claim, result)
+        return None
+    routing = await _load_routing(session, tools)
+    choice = await _choose(tools, routing, claim.profile, claim.tried)
+    next_claim = await _fail_over(session, claim, result, choice, tools.lease)
+    if next_claim is None:
+        await _give_back_test_place(tools, choice)
+    return next_claim
 
 
 def _may_try_another(result: ChargeResult) -> bool:
@@ -166,9 +190,7 @@ def _may_try_another(result: ChargeResult) -> bool:
     return categorize_failure(result.outcome, result.reason) is FailureCategory.TRANSIENT
 
 
-async def _load_routing(
-    session: AsyncSession, metrics: ProcessorMetrics, breakers: CircuitBreakers
-) -> _Routing:
+async def _load_routing(session: AsyncSession, tools: PaymentTools) -> _Routing:
     """Read before every choice, so an operator's change applies to the next one."""
     rules = (await session.scalars(select(RoutingSettings))).one().rules()
     processors = (await session.scalars(select(Processor).order_by(Processor.id))).all()
@@ -188,7 +210,7 @@ async def _load_routing(
         for processor in processors
     ]
     ids = [profile.id for profile in profiles]
-    stats, states = await asyncio.gather(metrics.read(ids), breakers.states(ids))
+    stats, states = await asyncio.gather(tools.metrics.read(ids), tools.breakers.states(ids))
     return _Routing(rules, profiles, stats, states)
 
 
@@ -218,8 +240,7 @@ async def _load_pending(session: AsyncSession, payment_id: UUID) -> _Pending | N
 
 
 async def _choose(
-    payment_router: PaymentRouter,
-    breakers: CircuitBreakers,
+    tools: PaymentTools,
     routing: _Routing,
     profile: PaymentProfile,
     tried: Sequence[str] = (),
@@ -228,14 +249,14 @@ async def _choose(
     attempt_id = uuid4()
     unavailable = _unavailable(routing, tried)
     while True:
-        route = payment_router.route(
+        route = tools.payment_router.route(
             routing.rules, profile, routing.processors, routing.stats, unavailable
         )
         if (
             route.selected is None
             or routing.breakers is None
             or routing.breakers[route.selected] is not BreakerState.HALF_OPEN
-            or await breakers.acquire(route.selected, attempt_id)
+            or await tools.breakers.acquire(route.selected, attempt_id)
         ):
             return _Choice(route, attempt_id)
         # Other payments took the last test places. Choose again without this processor.
@@ -263,15 +284,15 @@ def _unavailable(routing: _Routing, tried: Sequence[str]) -> dict[str, list[Excl
     return unavailable
 
 
-async def _give_back_test_place(breakers: CircuitBreakers, choice: _Choice) -> None:
+async def _give_back_test_place(tools: PaymentTools, choice: _Choice) -> None:
     """The choice will not be used, because someone else got to the payment first."""
     if choice.route.selected is not None:
-        await breakers.release(choice.route.selected, choice.attempt_id)
+        await tools.breakers.release(choice.route.selected, choice.attempt_id)
 
 
 async def _claim(
     session: AsyncSession, pending: _Pending, choice: _Choice, lease: LeaseTerms
-) -> _Claim | None:
+) -> Claim | None:
     """Save that we are about to call the chosen processor, or that there is none."""
     route = choice.route
     if route.selected is None:
@@ -311,7 +332,7 @@ async def _claim(
     session.add(_decision(pending.payment_id, route))
     # Must be saved before the processor is called.
     await session.commit()
-    return _Claim(
+    return Claim(
         payment_id=pending.payment_id,
         order_id=pending.order_id,
         version=pending.version + 1,
@@ -323,11 +344,11 @@ async def _claim(
 
 async def _fail_over(
     session: AsyncSession,
-    claim: _Claim,
+    claim: Claim,
     result: ChargeResult,
     choice: _Choice,
     lease: LeaseTerms,
-) -> _Claim | None:
+) -> Claim | None:
     """Save that this processor did not charge, and move to the chosen one if any is left.
 
     All in one transaction, so a crash cannot leave the payment between two processors.
@@ -342,7 +363,7 @@ async def _fail_over(
             payment_id=claim.payment_id,
             order_id=claim.order_id,
             version=claim.version,
-            current=PaymentStatus.PROCESSING,
+            current=claim.status,
             new=PaymentStatus.FAILED,
             attempt_id=claim.attempt_id,
             details={"processor_id": claim.processor_id, "reason": result.reason},
@@ -363,7 +384,7 @@ async def _fail_over(
         payment_id=claim.payment_id,
         order_id=claim.order_id,
         version=claim.version,
-        current=PaymentStatus.PROCESSING,
+        current=claim.status,
         new=PaymentStatus.PROCESSING,
         event_type=PROCESSOR_CHANGED,
         attempt=attempt,
@@ -386,6 +407,7 @@ async def _fail_over(
         version=claim.version + 1,
         attempt_id=attempt.id,
         tried=(*claim.tried, route.selected),
+        status=PaymentStatus.PROCESSING,
     )
 
 
@@ -401,7 +423,7 @@ def _new_attempt(
         payment_id=payment_id,
         attempt_number=attempt_number,
         processor_id=processor_id,
-        # Matches _Claim.charge.
+        # Matches Claim.charge.
         processor_request_key=str(attempt_id),
         status=AttemptStatus.DISPATCHING,
         lease_owner=lease.owner,
@@ -424,7 +446,7 @@ def _decision(payment_id: UUID, route: Route) -> RoutingDecision:
     )
 
 
-async def _record(session: AsyncSession, claim: _Claim, result: ChargeResult) -> None:
+async def _record(session: AsyncSession, claim: Claim, result: ChargeResult) -> None:
     """Save a result that ends the payment, or leaves it UNKNOWN."""
     payment_status = _RESULTS[result.outcome][1]
     failure_code = _failure_code(result)
@@ -437,7 +459,7 @@ async def _record(session: AsyncSession, claim: _Claim, result: ChargeResult) ->
         payment_id=claim.payment_id,
         order_id=claim.order_id,
         version=claim.version,
-        current=PaymentStatus.PROCESSING,
+        current=claim.status,
         new=payment_status,
         attempt_id=claim.attempt_id,
         details=details,
@@ -453,36 +475,41 @@ def _failure_code(result: ChargeResult) -> str | None:
     return CARD_DECLINED if result.outcome is ChargeOutcome.DECLINED else result.reason
 
 
-async def _save_attempt(session: AsyncSession, claim: _Claim, result: ChargeResult) -> bool:
+async def _save_attempt(session: AsyncSession, claim: Claim, result: ChargeResult) -> bool:
     """Does not commit. Returns False if the attempt already has a result.
 
     Being later than the lease is fine, as long as nobody has acted on that yet.
     """
-    attempt_status = _RESULTS[result.outcome][0]
-    ensure_attempt_can_transition(AttemptStatus.DISPATCHING, attempt_status)
+    current = AttemptStatus.DISPATCHING
+    about_the_call = {
+        "latency_ms": result.latency_ms,
+        "response_metadata": {"http_status": result.http_status},
+    }
+    if claim.status is PaymentStatus.RECONCILING:
+        current = AttemptStatus.UNKNOWN
+        # Keep what we saved about the original call.
+        about_the_call = {}
+    new = _RESULTS[result.outcome][0]
+    ensure_attempt_can_transition(current, new)
     saved = await session.scalar(
         update(PaymentAttempt)
-        .where(
-            PaymentAttempt.id == claim.attempt_id,
-            PaymentAttempt.status == AttemptStatus.DISPATCHING,
-        )
+        .where(PaymentAttempt.id == claim.attempt_id, PaymentAttempt.status == current)
         .values(
-            status=attempt_status,
+            status=new,
             processor_transaction_id=result.transaction_id,
             failure_code=_failure_code(result),
             failure_category=categorize_failure(result.outcome, result.reason),
-            latency_ms=result.latency_ms,
-            response_metadata={"http_status": result.http_status},
-            completed_at=func.now() if is_attempt_final(attempt_status) else None,
+            completed_at=func.now() if is_attempt_final(new) else None,
             lease_owner=None,
             lease_expires_at=None,
+            **about_the_call,
         )
         .returning(PaymentAttempt.id)
     )
     return saved is not None
 
 
-async def _ignore_late_result(session: AsyncSession, claim: _Claim, result: ChargeResult) -> None:
+async def _ignore_late_result(session: AsyncSession, claim: Claim, result: ChargeResult) -> None:
     """Someone else has dealt with this payment since. A late result must not change it."""
     await session.rollback()
     logger.warning("Ignored a late result %s for payment %s", result.outcome, claim.payment_id)

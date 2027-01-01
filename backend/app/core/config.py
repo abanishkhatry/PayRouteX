@@ -50,6 +50,11 @@ class Settings(BaseSettings):
     # How long an attempt may go without a result before we assume its backend crashed.
     attempt_lease_seconds: float = Field(default=30, gt=0)
 
+    # When finding out what happened to an unclear payment, we may send the charge again, or try
+    # another processor, only this long after the original attempt. Nobody wants to be charged for
+    # yesterday's coffee.
+    late_charge_limit_seconds: float = Field(default=600, ge=0)
+
     # Circuit breakers: BreakerRules in services/circuit_breaker.py explains each one.
     breaker_window_seconds: float = Field(default=30, gt=0)
     breaker_min_failures: int = Field(default=5, ge=1)
@@ -59,9 +64,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _lease_outlasts_the_call(self) -> Self:
-        if self.attempt_lease_seconds < 2 * self.processor_total_timeout_seconds:
+        # A worker makes two calls: it looks the charge up, and may send it again.
+        if self.attempt_lease_seconds < 3 * self.processor_total_timeout_seconds:
             raise ValueError(
-                "ATTEMPT_LEASE_SECONDS must be at least twice PROCESSOR_TOTAL_TIMEOUT_SECONDS,"
+                "ATTEMPT_LEASE_SECONDS must be at least 3 times PROCESSOR_TOTAL_TIMEOUT_SECONDS,"
                 " or normal calls would look like crashes"
             )
         return self

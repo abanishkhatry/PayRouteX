@@ -150,13 +150,23 @@ def _check_history(session: Session, payment: Payment, attempts: Sequence[Paymen
     expected = {"SUCCEEDED": "PAID", "FAILED": "PAYMENT_FAILED", "UNKNOWN": "PENDING_PAYMENT"}
     assert order.status == expected[payment.status]
 
-    # Someone will find out what happened to an unclear attempt. Nothing else needs that.
-    unclear = [attempt.id for attempt in attempts if attempt.status == "UNKNOWN"]
+    # Every attempt that was ever unclear has one job, which is open for as long as it is unclear.
+    was_unclear = [
+        event.attempt_id
+        for event in events
+        if (event.previous_state, event.new_state) == ("PROCESSING", "UNKNOWN")
+    ]
     jobs = session.scalars(
-        select(ReconciliationJob).where(ReconciliationJob.payment_id == payment.id)
+        select(ReconciliationJob)
+        .where(ReconciliationJob.payment_id == payment.id)
+        .order_by(ReconciliationJob.created_at)
     ).all()
-    assert [job.attempt_id for job in jobs] == unclear
+    assert [job.attempt_id for job in jobs] == was_unclear
+    still_open = [job.attempt_id for job in jobs if job.status != "RESOLVED"]
+    assert still_open == [attempt.id for attempt in attempts if attempt.status == "UNKNOWN"]
     messages = session.scalars(
-        select(OutboxEvent.payload).where(OutboxEvent.aggregate_id == payment.id)
+        select(OutboxEvent.payload)
+        .where(OutboxEvent.aggregate_id == payment.id)
+        .order_by(OutboxEvent.created_at)
     ).all()
     assert messages == [{"job_id": str(job.id)} for job in jobs]
