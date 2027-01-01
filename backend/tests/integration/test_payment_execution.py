@@ -257,7 +257,7 @@ async def test_lowest_latency_moves_away_from_a_slow_processor(
     processors.results["a"] = ChargeResult(ChargeOutcome.APPROVED, 900)
     decisions = await pay_in_turn(client, 15)
     assert decisions[-1]["selected_processor_id"] == "b"
-    assert decisions[-1]["scores"]["processors"]["a"] == {"p50_latency_ms": 900}
+    assert decisions[-1]["scores"]["processors"]["a"]["p50_latency_ms"] == 900
 
 
 @pytest.mark.parametrize("routing_policy", [RoutingPolicy.LOWEST_LATENCY, RoutingPolicy.WEIGHTED])

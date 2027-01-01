@@ -3,8 +3,9 @@
 A distributed payment orchestration engine that routes simulated payments across several
 processors, demonstrated through a fictional coffee shop. No real money or card data is involved.
 
-**Status:** payments are charged through one of three simulated processors. Choosing the best
-processor, trying another one, and resolving `UNKNOWN` payments are still to come. See the [architecture plan](docs/architecture/overview.md).
+**Status:** each payment is routed to one of three simulated processors by a policy operators can
+change, and every choice is explained. Trying another processor after a refusal and resolving
+`UNKNOWN` payments are still to come. See the [architecture plan](docs/architecture/overview.md).
 
 ## Getting started
 

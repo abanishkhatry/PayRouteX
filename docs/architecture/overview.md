@@ -37,10 +37,11 @@
 - The policy and weights are one row in `routing_settings`, read for every payment, so a change reaches every backend and applies to the next payment. Operators change it through `/api/v1/admin/routing-policy`.
 - **Round robin** counts turns separately for each group of eligible processors. The counts are in each backend process's memory: losing them only makes the sharing uneven.
 - **Lowest cost** compares the fixed fee plus percentage for this amount, and saves the fees in the decision's `scores`.
-- **Lowest latency** compares the typical (p50) time of recent successful calls.
+- **Lowest latency** compares the typical (p50) time of recent successful calls, leaving out processors that work less than 80% of the time unless all do.
 - **Weighted** adds up success and approval rates, minus latency, cost and load. Each is first scaled from 0 to 1: latency against 1 second, cost against the dearest eligible processor, load against the processor's limit. The weights can be changed and are a starting point, not a proven best.
 - While an eligible processor has fewer than 5 recent results, the last two send the payment to the one with the fewest. This is also how a processor gets another chance after a bad spell. Without Redis they take turns. The decision says when this happened.
 - Approval rates are per processor, not per country or network: there is too little data to split them.
+- `tests/integration/test_routing_end_to_end.py` works out each decision again from the saved row alone, with real processors under every policy.
 
 ## Processor metrics
 - Redis keeps each processor's last 100 results, for at most 5 minutes, and the attempts in progress. Rates and percentiles are worked out when read.

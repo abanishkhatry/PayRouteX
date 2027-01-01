@@ -16,6 +16,8 @@ from typing import Any
 
 # With fewer recent results than this, a processor cannot be judged fairly.
 MIN_RESULTS = 5
+# LOWEST_LATENCY avoids processors that do their job less often than this.
+MIN_SUCCESS_RATE = 0.8
 # Anything this slow or slower gets the worst latency score.
 SLOWEST_LATENCY_MS = 1_000
 
@@ -25,7 +27,7 @@ class RoutingPolicy(StrEnum):
     ROUND_ROBIN = "ROUND_ROBIN"
     # The smallest fee for this payment.
     LOWEST_COST = "LOWEST_COST"
-    # The shortest typical time lately.
+    # The shortest typical time lately, among the reliable ones.
     LOWEST_LATENCY = "LOWEST_LATENCY"
     # The best score for success, approval, latency, cost and load.
     WEIGHTED = "WEIGHTED"
@@ -191,7 +193,13 @@ class PaymentRouter:
         selected = self._take_turns(tuple(id for id, count in counts.items() if count == fewest))
         return selected, {
             "fallback": Fallback.NOT_ENOUGH_DATA,
-            "processors": {id: {"recent_requests": count} for id, count in counts.items()},
+            "processors": {
+                id: {
+                    "recent_requests": stats[id].requests,
+                    "in_progress": stats[id].in_progress,
+                }
+                for id in counts
+            },
         }
 
 
@@ -207,15 +215,20 @@ def _lowest_cost(
 def _lowest_latency(
     eligible: Sequence[ProcessorProfile], stats: Mapping[str, ProcessorStats]
 ) -> tuple[str, dict[str, Any]]:
-    latencies = {processor.id: stats[processor.id].p50_latency_ms for processor in eligible}
+    compared = {processor.id: stats[processor.id] for processor in eligible}
 
-    def order(processor_id: str) -> float:
-        # None means that nothing it was asked lately worked, so it comes last.
-        latency = latencies[processor_id]
-        return math.inf if latency is None else latency
+    def order(processor_id: str) -> tuple[bool, float]:
+        stat = compared[processor_id]
+        # Latency only comes from requests that worked, so a processor that just stopped would
+        # still look fast. Unreliable ones come last, however fast they are.
+        unreliable = (stat.success_rate or 0.0) < MIN_SUCCESS_RATE
+        return unreliable, math.inf if stat.p50_latency_ms is None else stat.p50_latency_ms
 
-    return min(latencies, key=order), {
-        "processors": {id: {"p50_latency_ms": latency} for id, latency in latencies.items()}
+    return min(compared, key=order), {
+        "processors": {
+            id: {"p50_latency_ms": stat.p50_latency_ms, "success_rate": stat.success_rate}
+            for id, stat in compared.items()
+        }
     }
 
 

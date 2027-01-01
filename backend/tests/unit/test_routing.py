@@ -188,11 +188,23 @@ def choose(
 def test_lowest_latency() -> None:
     selected, scores = choose(RoutingPolicy.LOWEST_LATENCY, STATS)
     assert selected == "a"
-    assert scores["processors"]["b"] == {"p50_latency_ms": 214}
+    assert scores["processors"]["b"] == {"p50_latency_ms": 214, "success_rate": 1.0}
 
 
 def test_lowest_latency_puts_a_broken_processor_last() -> None:
     assert choose(RoutingPolicy.LOWEST_LATENCY, STATS | {"a": BROKEN})[0] == "b"
+
+
+@pytest.mark.parametrize(("success_rate", "selected"), [(0.8, "a"), (0.79, "b")])
+def test_lowest_latency_avoids_an_unreliable_processor(success_rate: float, selected: str) -> None:
+    """A is still the fastest when it works."""
+    stats = STATS | {"a": healthy(115, success_rate=success_rate)}
+    assert choose(RoutingPolicy.LOWEST_LATENCY, stats)[0] == selected
+
+
+def test_lowest_latency_when_all_are_unreliable() -> None:
+    stats = {id: replace(stat, success_rate=0.5) for id, stat in STATS.items()}
+    assert choose(RoutingPolicy.LOWEST_LATENCY, stats)[0] == "a"
 
 
 def test_weighted_scores() -> None:
@@ -242,7 +254,7 @@ def test_processor_with_the_fewest_results_goes_first_until_all_have_enough(
     few = STATS | {"c": healthy(337, requests=3, in_progress=1)}
     selected, scores = choose(policy, few)
     assert (selected, scores["fallback"]) == ("c", "NOT_ENOUGH_DATA")
-    assert scores["processors"]["c"] == {"recent_requests": 4}
+    assert scores["processors"]["c"] == {"recent_requests": 3, "in_progress": 1}
     # A processor that cannot take the payment does not matter.
     route = PaymentRouter().route(
         RoutingRules(policy), INDIAN_VISA, PROCESSORS, STATS | {"a": healthy(requests=0)}
