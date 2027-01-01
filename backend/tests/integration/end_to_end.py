@@ -1,19 +1,20 @@
 """Shared by the tests that run the whole path: our API, our database and real processors."""
 
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID, uuid4
 
+from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
 from redis.asyncio import Redis
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from app.main import create_app
-from app.models import Payment, PaymentAttempt
+from app.models import Order, Payment, PaymentAttempt, PaymentEvent, RoutingDecision
 from app.processors.adapter import HttpProcessorAdapter
-from app.services.circuit_breaker import CircuitBreakers
+from app.services.circuit_breaker import BreakerRules, CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
 from tests.integration.helpers import private_breakers, private_metrics
 from tests.integration.real_processor import RealProcessor
@@ -26,9 +27,12 @@ async def app_using(
     processors: Iterable[RealProcessor],
     timeout_seconds: float,
     redis: Redis | None = None,
+    *,
+    app: FastAPI | None = None,
+    breaker_rules: BreakerRules | None = None,
 ) -> AsyncIterator[AsyncClient]:
     """Calls our real app, with these processors and, if given, this Redis."""
-    app = create_app()
+    app = app or create_app()
     adapter = HttpProcessorAdapter(
         {processor.id: processor.url for processor in processors},
         connect_timeout_seconds=1,
@@ -38,7 +42,7 @@ async def app_using(
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
         private_metrics() as metrics,
-        private_breakers() as breakers,
+        private_breakers(rules=breaker_rules) as breakers,
     ):
         app.state.processors = adapter
         app.state.processor_metrics = metrics if redis is None else ProcessorMetrics(redis)
@@ -70,7 +74,9 @@ def check_against_ledgers(
             payment = session.get(Payment, UUID(payment_id))
             assert payment is not None
             attempts = session.scalars(
-                select(PaymentAttempt).where(PaymentAttempt.payment_id == payment.id)
+                select(PaymentAttempt)
+                .where(PaymentAttempt.payment_id == payment.id)
+                .order_by(PaymentAttempt.attempt_number)
             ).all()
             outcomes = [
                 ledgers[attempt.processor_id].get(attempt.processor_request_key)
@@ -78,12 +84,15 @@ def check_against_ledgers(
             ]
             charges = outcomes.count("APPROVED")
             if payment.status == "SUCCEEDED":
-                assert charges == 1
+                assert charges == 1, f"we said SUCCEEDED, but there are {charges} charges"
+                assert outcomes[-1] == "APPROVED"
             elif payment.status == "FAILED":
                 assert charges == 0, "we said FAILED, but the customer paid"
             else:
                 assert payment.status == "UNKNOWN"
-                assert charges <= 1
+                assert charges <= 1, "the customer paid twice"
+            _check_attempts(payment, attempts)
+            _check_history(session, payment, attempts)
 
         # Nothing was charged that we have no record of.
         for processor_id, ledger in ledgers.items():
@@ -93,3 +102,42 @@ def check_against_ledgers(
                 )
             ).all()
             assert set(ledger) <= set(known)
+
+
+def _check_attempts(payment: Payment, attempts: Sequence[PaymentAttempt]) -> None:
+    statuses = [attempt.status for attempt in attempts]
+    assert set(statuses[:-1]) <= {"FAILED_NO_CHARGE"}, "we tried again when it was not safe"
+    last: dict[str, list[str | None]] = {
+        "SUCCEEDED": ["SUCCEEDED"],
+        "UNKNOWN": ["UNKNOWN"],
+        # No attempt at all means that no processor could be used.
+        "FAILED": ["DECLINED", "FAILED_NO_CHARGE", None],
+    }
+    assert (statuses[-1] if statuses else None) in last[payment.status]
+    asked = [attempt.processor_id for attempt in attempts]
+    assert len(set(asked)) == len(asked) <= 3, "a processor was asked twice"
+    assert [attempt.attempt_number for attempt in attempts] == list(range(1, len(attempts) + 1))
+
+
+def _check_history(session: Session, payment: Payment, attempts: Sequence[PaymentAttempt]) -> None:
+    """What we saved about the payment tells the whole story, with no gaps."""
+    events = session.scalars(
+        select(PaymentEvent).where(PaymentEvent.payment_id == payment.id).order_by(PaymentEvent.id)
+    ).all()
+    states = [event.new_state for event in events]
+    assert [event.previous_state for event in events] == [None, *states[:-1]]
+    assert (states[0], states[-1]) == ("PENDING", payment.status)
+    assert len(events) == payment.version, "a change was not written down"
+
+    decisions = session.scalars(
+        select(RoutingDecision.selected_processor_id)
+        .where(RoutingDecision.payment_id == payment.id)
+        .order_by(RoutingDecision.created_at)
+    ).all()
+    # The last decision may be that nobody was left.
+    asked = [attempt.processor_id for attempt in attempts]
+    assert decisions in (asked, [*asked, None])
+
+    order = session.get_one(Order, payment.order_id)
+    expected = {"SUCCEEDED": "PAID", "FAILED": "PAYMENT_FAILED", "UNKNOWN": "PENDING_PAYMENT"}
+    assert order.status == expected[payment.status]

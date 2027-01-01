@@ -34,10 +34,6 @@ from app.processors.adapter import OVERLOADED, ChargeResult
 
 logger = logging.getLogger(__name__)
 
-# A test whose backend crashed never finishes, so its place is freed after this.
-# Calls take a few seconds at most.
-MAX_TEST_SECONDS = 30
-
 
 class BreakerState(StrEnum):
     CLOSED = "CLOSED"
@@ -56,6 +52,8 @@ class BreakerRules:
     open_seconds: float = 30
     # How many tests must work before it closes, and how many are let through for that.
     test_payments: int = 3
+    # A test whose backend crashed never finishes, so its place is freed after this.
+    max_test_seconds: float = 30
 
 
 def says_working(result: ChargeResult) -> bool | None:
@@ -169,7 +167,7 @@ class CircuitBreakers:
                     str(attempt_id),
                     self._rules.open_seconds,
                     self._rules.test_payments,
-                    MAX_TEST_SECONDS,
+                    self._rules.max_test_seconds,
                 ],
             ),
             "circuit breakers",

@@ -41,6 +41,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             failure_rate=settings.breaker_failure_rate,
             open_seconds=settings.breaker_open_seconds,
             test_payments=settings.breaker_test_payments,
+            # Both are about how long to wait before assuming that a backend crashed.
+            max_test_seconds=settings.attempt_lease_seconds,
         ),
     )
     # A new name at every start, so a restarted backend is not mistaken for the old one.

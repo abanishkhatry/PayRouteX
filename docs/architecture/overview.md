@@ -62,9 +62,15 @@
 - One per processor, in Redis, shared by every backend. It opens when at least 5 payments and at least half failed within 30 seconds. After 30 more seconds, 3 test payments are let through: all must work to close it, and one failure opens it again. The numbers are settings (`BREAKER_*`).
 - Each decision is a Lua script, so checking for a free test place and taking it cannot be split by another request.
 - A payment that chooses a half-open processor takes a test place before anything is saved. If none is left, it chooses again. If another request got to the payment first, the place is given back.
+- If a backend crashes during a test payment, its place is freed after the lease time. Until then, that processor may not recover.
 - Test payments are real ones, sent when the policy picks that processor, so recovery can take longer under policies that avoid it.
 - Declines and permanent refusals count as working. `OVERLOADED` counts as neither, because a full processor is not a broken one.
 - Results of attempts that started before it opened are ignored. Without Redis, every breaker counts as closed: breakers avoid trouble, they do not prevent double charges.
+
+## Proof for Milestone 5
+- `tests/integration/test_reliability_end_to_end.py` runs a "very bad day" under each policy: 200 customers pay within 5 seconds, some of them twice or with a second key, while the real processor programs refuse, hang, lose answers and are killed, and some requests are stopped partway, like a crash.
+- Afterwards every payment is compared with the processors' ledgers and with its own history (`check_against_ledgers`): never more than one charge, `SUCCEEDED` means charged, `FAILED` means not charged, and nothing follows an unclear attempt. All end-to-end tests use the same check.
+- The problems come from a fixed seed, but the exact timing varies between runs.
 
 ## Data model decisions
 - Products and card profiles use short readable IDs. Everything customers create uses UUIDs.
