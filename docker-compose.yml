@@ -28,6 +28,7 @@ x-backend: &backend
     PROCESSOR_B_URL: http://processor-b:9000
     PROCESSOR_C_URL: http://processor-c:9000
     LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ROUTING_POLICY: ${ROUTING_POLICY:-ROUND_ROBIN}
 
 services:
   postgres:

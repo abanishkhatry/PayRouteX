@@ -7,6 +7,8 @@ from typing import Literal
 from pydantic import AmqpDsn, Field, HttpUrl, PostgresDsn, RedisDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.domain.routing import RoutingPolicy
+
 # finds the main PayRouteX folder by starting at config.py.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -25,6 +27,9 @@ class Settings(BaseSettings):
     processor_c_url: HttpUrl
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    # How to choose between the processors that can take a payment.
+    routing_policy: RoutingPolicy = RoutingPolicy.ROUND_ROBIN
 
     # how many Postgres connections we keep open for reuse.
     database_pool_size: int = Field(default=10, ge=1)

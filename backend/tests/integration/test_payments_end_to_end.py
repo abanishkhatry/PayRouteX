@@ -17,6 +17,7 @@ from httpx import ASGITransport, AsyncClient, Response
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
+from app.domain.routing import PaymentRouter, RoutingPolicy
 from app.main import create_app
 from app.models import Payment, PaymentAttempt
 from app.processors.adapter import HttpProcessorAdapter
@@ -31,8 +32,8 @@ Request = dict[str, Any]
 def real(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, RealProcessor]]:
     folder = tmp_path_factory.mktemp("processors")
     processors = {
-        "a": RealProcessor("a", folder, latency_ms=150, max_concurrency=10),
-        "b": RealProcessor("b", folder),
+        "a": RealProcessor("a", folder),
+        "b": RealProcessor("b", folder, latency_ms=150, max_concurrency=10),
         "c": RealProcessor("c", folder),
     }
     with running(*processors.values()):
@@ -41,7 +42,9 @@ def real(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, RealPro
 
 @asynccontextmanager
 async def app_using(
-    processors: Iterable[RealProcessor], timeout_seconds: float
+    processors: Iterable[RealProcessor],
+    timeout_seconds: float,
+    routing_policy: RoutingPolicy = RoutingPolicy.ROUND_ROBIN,
 ) -> AsyncIterator[AsyncClient]:
     app = create_app()
     adapter = HttpProcessorAdapter(
@@ -54,13 +57,16 @@ async def app_using(
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
     ):
         app.state.processors = adapter
+        app.state.payment_router = PaymentRouter(routing_policy)
         yield client
     await adapter.aclose()
 
 
 @pytest.fixture
-async def client(real: dict[str, RealProcessor]) -> AsyncIterator[AsyncClient]:
-    async with app_using(real.values(), timeout_seconds=1) as client:
+async def client(
+    real: dict[str, RealProcessor], routing_policy: RoutingPolicy
+) -> AsyncIterator[AsyncClient]:
+    async with app_using(real.values(), 1, routing_policy) as client:
         yield client
     for processor in real.values():
         await processor.set_fault(None)
@@ -143,6 +149,8 @@ async def test_every_card_and_every_processor(
     check_against_ledgers(database_engine, real.values(), [payment["payment_id"]])
 
 
+# With this policy, every US card goes to B.
+@pytest.mark.parametrize("routing_policy", [RoutingPolicy.LOWEST_COST])
 @pytest.mark.parametrize(
     ("fault", "final_status"), [(None, "SUCCEEDED"), ({"mode": "LOST_RESPONSE"}, "UNKNOWN")]
 )
@@ -153,8 +161,8 @@ async def test_100_identical_requests_charge_once(
     fault: dict[str, Any] | None,
     final_status: str,
 ) -> None:
-    await real["a"].set_fault(fault)
-    before = len(real["a"].ledger())
+    await real["b"].set_fault(fault)
+    before = len(real["b"].ledger())
     request = await new_request(client)
     responses = await asyncio.gather(*(pay(client, request) for _ in range(100)))
 
@@ -166,7 +174,7 @@ async def test_100_identical_requests_charge_once(
     payment = (await pay(client, request)).json()
     assert (payment["status"], payment["attempt_count"]) == (final_status, 1)
 
-    entries = list(real["a"].ledger().values())[before:]
+    entries = list(real["b"].ledger().values())[before:]
     assert entries == ["APPROVED"], "the card must be charged exactly once"
     check_against_ledgers(database_engine, real.values(), ids)
 
@@ -239,10 +247,11 @@ async def test_stopped_processor(tmp_path: Path, database_engine: Engine) -> Non
     check_against_ledgers(database_engine, [processor], [payment["payment_id"]])
 
 
+@pytest.mark.parametrize("routing_policy", [RoutingPolicy.LOWEST_COST])
 async def test_more_payments_than_the_processor_can_take(
     client: AsyncClient, real: dict[str, RealProcessor], database_engine: Engine
 ) -> None:
-    """Refused payments fail for now. Milestones 4 and 5 will send them to B or C instead."""
+    """Refused payments fail for now. Milestones 4 and 5 will send them to A or C instead."""
     requests = [await new_request(client) for _ in range(50)]
     responses = await asyncio.gather(*(pay(client, request) for request in requests))
     payments = [response.json() for response in responses]

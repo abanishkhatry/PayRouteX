@@ -1,3 +1,5 @@
+import asyncio
+from collections import Counter
 from typing import Any
 from uuid import uuid4
 
@@ -6,6 +8,7 @@ from httpx import AsyncClient
 from sqlalchemy import Engine, select, text, update
 from sqlalchemy.orm import Session
 
+from app.domain.routing import RoutingPolicy
 from app.models import Payment, PaymentAttempt, Processor, RoutingDecision
 from app.processors.adapter import ChargeOutcome, ChargeResult
 from tests.integration.helpers import PretendProcessors
@@ -144,7 +147,7 @@ async def test_each_result(
         ("NP-01", ["c"]),
     ],
 )
-async def test_first_processor_that_accepts_the_card(
+async def test_decision_is_saved_and_followed(
     client: AsyncClient, processors: PretendProcessors, card: str, eligible: list[str]
 ) -> None:
     payment = (await client.post("/api/v1/payments", **await order_latte(client, card))).json()
@@ -153,7 +156,7 @@ async def test_first_processor_that_accepts_the_card(
     (decision,) = await routing(client, payment)
     assert decision.pop("created_at")
     assert decision == {
-        "routing_policy": "FIRST_ELIGIBLE",
+        "routing_policy": "ROUND_ROBIN",
         "eligible_processor_ids": eligible,
         "excluded_processors": {
             processor: ["COUNTRY_NOT_SUPPORTED"]
@@ -162,6 +165,42 @@ async def test_first_processor_that_accepts_the_card(
         },
         "selected_processor_id": eligible[0],
         "scores": None,
+    }
+
+
+@pytest.mark.parametrize(
+    ("routing_policy", "expected"),
+    [
+        (RoutingPolicy.ROUND_ROBIN, {"a": 10, "b": 10, "c": 10}),
+        (RoutingPolicy.LOWEST_COST, {"b": 30}),
+    ],
+)
+async def test_30_payments_at_once_follow_the_policy(
+    client: AsyncClient,
+    processors: PretendProcessors,
+    routing_policy: RoutingPolicy,
+    expected: dict[str, int],
+) -> None:
+    requests = [await order_latte(client, "US-01") for _ in range(30)]
+    responses = await asyncio.gather(
+        *(client.post("/api/v1/payments", **request) for request in requests)
+    )
+    assert Counter(processor_id for processor_id, _ in processors.calls) == expected
+    for response in responses:
+        (decision,) = await routing(client, response.json())
+        assert decision["routing_policy"] == routing_policy
+        assert response.json()["processor"][-1].lower() == decision["selected_processor_id"]
+
+
+@pytest.mark.parametrize("routing_policy", [RoutingPolicy.LOWEST_COST])
+async def test_fees_are_saved_with_the_decision(client: AsyncClient) -> None:
+    payment = (await client.post("/api/v1/payments", **await order_latte(client, "US-01"))).json()
+    (decision,) = await routing(client, payment)
+    # On $5.00: A charges 30 + 2.9%, B 10 + 1.9% and C 20 + 2.4%.
+    assert decision["scores"] == {
+        "a": {"fee_minor": 44.5},
+        "b": {"fee_minor": 19.5},
+        "c": {"fee_minor": 32.0},
     }
 
 

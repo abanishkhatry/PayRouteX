@@ -21,7 +21,7 @@ from app.domain.attempt_state import (
     is_attempt_final,
 )
 from app.domain.payment_state import PaymentStatus, ensure_can_transition, is_final
-from app.domain.routing import PaymentProfile, ProcessorProfile, check_eligibility
+from app.domain.routing import PaymentProfile, PaymentRouter, ProcessorProfile
 from app.models import (
     CardProfile,
     Order,
@@ -39,8 +39,6 @@ logger = logging.getLogger(__name__)
 STATUS_CHANGED = "STATUS_CHANGED"
 NO_ELIGIBLE_PROCESSOR = "NO_ELIGIBLE_PROCESSOR"
 CARD_DECLINED = "CARD_DECLINED"
-# The only routing policy so far.
-FIRST_ELIGIBLE = "FIRST_ELIGIBLE"
 
 # What each reply from a processor means for the attempt and for the payment.
 _RESULTS = {
@@ -70,10 +68,13 @@ class _Claim:
 
 
 async def execute_payment(
-    session: AsyncSession, processors: ProcessorAdapter, payment_id: UUID
+    session: AsyncSession,
+    processors: ProcessorAdapter,
+    payment_router: PaymentRouter,
+    payment_id: UUID,
 ) -> None:
     """Charge a PENDING payment. Does nothing if another request got to it first."""
-    claim = await _claim(session, payment_id)
+    claim = await _claim(session, payment_router, payment_id)
     if claim is None:
         return
     # No transaction is open here, so a slow processor does not hold a database connection.
@@ -81,7 +82,9 @@ async def execute_payment(
     await _record(session, claim, result)
 
 
-async def _claim(session: AsyncSession, payment_id: UUID) -> _Claim | None:
+async def _claim(
+    session: AsyncSession, payment_router: PaymentRouter, payment_id: UUID
+) -> _Claim | None:
     payment, card = (
         await session.execute(
             select(Payment, CardProfile)
@@ -93,7 +96,7 @@ async def _claim(session: AsyncSession, payment_id: UUID) -> _Claim | None:
         await session.rollback()
         return None
 
-    decision = await _route(session, payment, card)
+    decision = await _route(session, payment_router, payment, card)
     processor_id = decision.selected_processor_id
     if processor_id is None:
         failed = await _change_status(
@@ -156,12 +159,17 @@ async def _claim(session: AsyncSession, payment_id: UUID) -> _Claim | None:
     )
 
 
-async def _route(session: AsyncSession, payment: Payment, card: CardProfile) -> RoutingDecision:
-    """Choose a processor: for now, the first that can take the payment. Does not save."""
+async def _route(
+    session: AsyncSession, payment_router: PaymentRouter, payment: Payment, card: CardProfile
+) -> RoutingDecision:
+    """Choose a processor. Does not save the decision."""
     processors = await session.scalars(select(Processor).order_by(Processor.id))
-    eligibility = check_eligibility(
+    route = payment_router.route(
         PaymentProfile(
-            issuer_country=card.issuer_country, network=card.network, currency=payment.currency
+            issuer_country=card.issuer_country,
+            network=card.network,
+            currency=payment.currency,
+            amount_minor=payment.amount_minor,
         ),
         [
             ProcessorProfile(
@@ -170,18 +178,22 @@ async def _route(session: AsyncSession, payment: Payment, card: CardProfile) -> 
                 countries=frozenset(processor.supported_countries),
                 networks=frozenset(processor.supported_networks),
                 currencies=frozenset(processor.supported_currencies),
+                base_fee_minor=processor.base_fee_minor,
+                percentage_fee=processor.percentage_fee,
             )
             for processor in processors
         ],
     )
     return RoutingDecision(
         payment_id=payment.id,
-        routing_policy=FIRST_ELIGIBLE,
-        eligible_processor_ids=list(eligibility.eligible),
+        routing_policy=route.policy,
+        eligible_processor_ids=list(route.eligibility.eligible),
         excluded_processors={
-            processor_id: list(reasons) for processor_id, reasons in eligibility.excluded.items()
+            processor_id: list(reasons)
+            for processor_id, reasons in route.eligibility.excluded.items()
         },
-        selected_processor_id=eligibility.eligible[0] if eligibility.eligible else None,
+        selected_processor_id=route.selected,
+        scores=route.scores,
     )
 
 

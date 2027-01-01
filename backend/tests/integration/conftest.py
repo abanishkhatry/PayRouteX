@@ -11,6 +11,7 @@ from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.domain.routing import PaymentRouter, RoutingPolicy
 from app.main import create_app
 from tests.integration.helpers import PretendProcessors
 
@@ -51,7 +52,16 @@ def processors() -> PretendProcessors:
 
 
 @pytest.fixture
-async def client(processors: PretendProcessors) -> AsyncIterator[AsyncClient]:
+def routing_policy() -> RoutingPolicy:
+    """The policy "client" uses, whatever your .env says. A test can choose another with
+    @pytest.mark.parametrize("routing_policy", [...])."""
+    return RoutingPolicy.ROUND_ROBIN
+
+
+@pytest.fixture
+async def client(
+    processors: PretendProcessors, routing_policy: RoutingPolicy
+) -> AsyncIterator[AsyncClient]:
     """Calls the real app, with the test database and pretend processors."""
     app = create_app()
     async with (
@@ -59,6 +69,7 @@ async def client(processors: PretendProcessors) -> AsyncIterator[AsyncClient]:
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
     ):
         app.state.processors = processors
+        app.state.payment_router = PaymentRouter(routing_policy)
         yield client
 
 

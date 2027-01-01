@@ -29,8 +29,13 @@
 ## Processor calls
 - The adapter turns every reply into approved, declined, not charged or unknown, so that decision is made in one place. It never retries.
 - The attempt is saved as `DISPATCHING` before the call, and its ID is the key sent to the processor.
-- Until Milestones 4 to 6: the first processor that accepts the card is used, "not charged" ends the payment, and `UNKNOWN` or interrupted payments stay as they are.
+- Until Milestones 5 and 6: "not charged" ends the payment, and `UNKNOWN` or interrupted payments stay as they are.
 - `tests/integration/test_payments_end_to_end.py` runs real processors under every fault and compares our database with their ledgers.
+
+## Routing
+- Two stages, in plain Python with no database access: rule processors out, then choose with a policy (`ROUTING_POLICY`).
+- **Round robin** counts turns separately for each group of eligible processors. The counts are in each backend process's memory: losing them only makes the sharing uneven.
+- **Lowest cost** compares the fixed fee plus percentage for this amount, and saves the fees in the decision's `scores`.
 
 ## Data model decisions
 - Products and card profiles use short readable IDs. Everything customers create uses UUIDs.

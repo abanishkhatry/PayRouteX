@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import SessionDep
 from app.domain.payment_state import PaymentStatus
+from app.domain.routing import PaymentRouter
 from app.models import Payment, PaymentAttempt, PaymentEvent, Processor, RoutingDecision
 from app.processors.adapter import ProcessorAdapter
 from app.schemas.payment import (
@@ -40,7 +41,13 @@ def get_processors(request: Request) -> ProcessorAdapter:
     return adapter
 
 
+def get_payment_router(request: Request) -> PaymentRouter:
+    payment_router: PaymentRouter = request.app.state.payment_router
+    return payment_router
+
+
 ProcessorsDep = Annotated[ProcessorAdapter, Depends(get_processors)]
+PaymentRouterDep = Annotated[PaymentRouter, Depends(get_payment_router)]
 
 
 @router.post(
@@ -57,6 +64,7 @@ async def create_payment(
     idempotency_key: IdempotencyKey,
     session: SessionDep,
     processors: ProcessorsDep,
+    payment_router: PaymentRouterDep,
     response: Response,
 ) -> PaymentOut:
     """Pay for an order. Repeating a request returns the same payment and never charges again.
@@ -92,7 +100,7 @@ async def create_payment(
     # Its ID is noted first, because a rollback makes the session forget the payment's values.
     payment_id = payment.id
     if payment.status == PaymentStatus.PENDING:
-        await execution.execute_payment(session, processors, payment_id)
+        await execution.execute_payment(session, processors, payment_router, payment_id)
 
     if not created:
         response.status_code = status.HTTP_200_OK
