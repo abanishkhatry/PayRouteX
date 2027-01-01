@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
     BreakersDep,
+    LeaseTermsDep,
     PaymentRouterDep,
     ProcessorMetricsDep,
     ProcessorsDep,
@@ -58,6 +59,7 @@ async def create_payment(
     payment_router: PaymentRouterDep,
     metrics: ProcessorMetricsDep,
     breakers: BreakersDep,
+    lease: LeaseTermsDep,
     settings: SettingsDep,
     response: Response,
 ) -> PaymentOut:
@@ -102,6 +104,7 @@ async def create_payment(
             breakers,
             payment_id,
             max_attempts=settings.max_payment_attempts,
+            lease=lease,
         )
 
     if not created:

@@ -1,5 +1,6 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from uuid import uuid4
 
 from fastapi import FastAPI
 from redis.asyncio import Redis
@@ -14,6 +15,7 @@ from app.core.logging import configure_logging
 from app.domain.routing import PaymentRouter
 from app.processors.adapter import HttpProcessorAdapter
 from app.services.circuit_breaker import BreakerRules, CircuitBreakers
+from app.services.leases import LeaseTerms
 from app.services.processor_metrics import ProcessorMetrics
 
 
@@ -40,6 +42,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             open_seconds=settings.breaker_open_seconds,
             test_payments=settings.breaker_test_payments,
         ),
+    )
+    # A new name at every start, so a restarted backend is not mistaken for the old one.
+    app.state.lease_terms = LeaseTerms(
+        owner=f"backend-{uuid4().hex[:8]}", seconds=settings.attempt_lease_seconds
     )
     app.state.payment_router = PaymentRouter()
     app.state.health_checks = {

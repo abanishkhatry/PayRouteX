@@ -8,6 +8,7 @@ from app.core.config import Settings
 from app.domain.routing import PaymentRouter
 from app.processors.adapter import ProcessorAdapter
 from app.services.circuit_breaker import CircuitBreakers
+from app.services.leases import LeaseTerms
 from app.services.processor_metrics import ProcessorMetrics
 
 
@@ -36,8 +37,14 @@ def get_breakers(request: Request) -> CircuitBreakers:
     return breakers
 
 
+def get_lease_terms(request: Request) -> LeaseTerms:
+    terms: LeaseTerms = request.app.state.lease_terms
+    return terms
+
+
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 ProcessorsDep = Annotated[ProcessorAdapter, Depends(get_processors)]
 PaymentRouterDep = Annotated[PaymentRouter, Depends(get_payment_router)]
 ProcessorMetricsDep = Annotated[ProcessorMetrics, Depends(get_processor_metrics)]
 BreakersDep = Annotated[CircuitBreakers, Depends(get_breakers)]
+LeaseTermsDep = Annotated[LeaseTerms, Depends(get_lease_terms)]

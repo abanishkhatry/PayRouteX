@@ -234,7 +234,11 @@ async def test_late_refusal_does_not_cause_failover(
         attempt = PaymentAttempt.processor_request_key == key
         with Session(database_engine) as other:
             if what == "attempt":
-                other.execute(update(PaymentAttempt).where(attempt).values(status="UNKNOWN"))
+                other.execute(
+                    update(PaymentAttempt)
+                    .where(attempt)
+                    .values(status="UNKNOWN", lease_owner=None, lease_expires_at=None)
+                )
             else:
                 payment_id = other.scalars(select(PaymentAttempt.payment_id).where(attempt)).one()
                 other.execute(

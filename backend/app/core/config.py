@@ -2,9 +2,9 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import AmqpDsn, Field, HttpUrl, PostgresDsn, RedisDsn, SecretStr
+from pydantic import AmqpDsn, Field, HttpUrl, PostgresDsn, RedisDsn, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # finds the main PayRouteX folder by starting at config.py.
@@ -47,12 +47,24 @@ class Settings(BaseSettings):
     # How many processors may be asked for one payment.
     max_payment_attempts: int = Field(default=3, ge=1)
 
+    # How long an attempt may go without a result before we assume its backend crashed.
+    attempt_lease_seconds: float = Field(default=30, gt=0)
+
     # Circuit breakers: BreakerRules in services/circuit_breaker.py explains each one.
     breaker_window_seconds: float = Field(default=30, gt=0)
     breaker_min_failures: int = Field(default=5, ge=1)
     breaker_failure_rate: float = Field(default=0.5, gt=0, le=1)
     breaker_open_seconds: float = Field(default=30, gt=0)
     breaker_test_payments: int = Field(default=3, ge=1)
+
+    @model_validator(mode="after")
+    def _lease_outlasts_the_call(self) -> Self:
+        if self.attempt_lease_seconds < 2 * self.processor_total_timeout_seconds:
+            raise ValueError(
+                "ATTEMPT_LEASE_SECONDS must be at least twice PROCESSOR_TOTAL_TIMEOUT_SECONDS,"
+                " or normal calls would look like crashes"
+            )
+        return self
 
     @property
     def processor_urls(self) -> dict[str, str]:

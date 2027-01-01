@@ -31,3 +31,11 @@ def test_short_admin_token_stops_startup_without_being_printed(
         Settings(_env_file=None)
     assert "admin_token" in {e["loc"][0] for e in error.value.errors()}
     assert "hunter2" not in str(error.value)
+
+
+def test_lease_must_outlast_the_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROCESSOR_TOTAL_TIMEOUT_SECONDS", "20")
+    with pytest.raises(ValidationError, match="ATTEMPT_LEASE_SECONDS must be at least twice"):
+        Settings()
+    monkeypatch.setenv("ATTEMPT_LEASE_SECONDS", "40")
+    assert Settings().attempt_lease_seconds == 40

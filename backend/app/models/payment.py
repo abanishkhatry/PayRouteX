@@ -92,6 +92,17 @@ class PaymentAttempt(Base):
             " = (completed_at IS NOT NULL)",
             name="completed_at_matches_status",
         ),
+        CheckConstraint(
+            "num_nonnulls(lease_owner, lease_expires_at)"
+            " = CASE WHEN status = 'DISPATCHING' THEN 2 ELSE 0 END",
+            name="lease_only_while_dispatching",
+        ),
+        # For finding expired leases quickly.
+        Index(
+            "ix_payment_attempts_lease_expires_at",
+            "lease_expires_at",
+            postgresql_where=text("status = 'DISPATCHING'"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
@@ -108,6 +119,10 @@ class PaymentAttempt(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failure_code: Mapped[str | None] = mapped_column(String(64))
     failure_category: Mapped[str | None] = mapped_column(String(32))
+    # Who is calling the processor now, and when to start worrying. An expired lease means "look
+    # into this". It never means that the customer was not charged.
+    lease_owner: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     latency_ms: Mapped[int | None]
     response_metadata: Mapped[dict[str, Any]] = mapped_column(
         JSONB, default=dict, server_default=text("'{}'")

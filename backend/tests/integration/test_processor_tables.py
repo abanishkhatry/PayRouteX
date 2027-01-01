@@ -20,9 +20,12 @@ pytestmark = pytest.mark.integration
 def new_attempt(
     session: Session, payment_id: UUID, number: int, status: AttemptStatus, **changes: Any
 ) -> PaymentAttempt:
+    calling = status is AttemptStatus.DISPATCHING
     values = {
         "processor_id": "a",
         "processor_request_key": str(uuid4()),
+        "lease_owner": "backend-1" if calling else None,
+        "lease_expires_at": datetime.now(UTC) if calling else None,
         "completed_at": datetime.now(UTC) if is_attempt_final(status) else None,
         **changes,
     }
@@ -83,6 +86,15 @@ def test_attempt_numbers_and_keys_are_unique(session: Session) -> None:
         ({"attempt_number": 0}, "ck_payment_attempts_attempt_number_positive"),
         ({"latency_ms": -1}, "ck_payment_attempts_latency_not_negative"),
         ({"status": "MAYBE"}, "ck_payment_attempts_status_known"),
+        ({"status": "DISPATCHING"}, "ck_payment_attempts_lease_only_while_dispatching"),
+        (
+            {"status": "DISPATCHING", "lease_owner": "backend-1"},
+            "ck_payment_attempts_lease_only_while_dispatching",
+        ),
+        (
+            {"lease_owner": "backend-1", "lease_expires_at": datetime.now(UTC)},
+            "ck_payment_attempts_lease_only_while_dispatching",
+        ),
         ({"status": "SUCCEEDED"}, "ck_payment_attempts_completed_at_matches_status"),
         (
             {"completed_at": datetime.now(UTC)},

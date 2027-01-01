@@ -34,6 +34,12 @@
 - Until Milestone 6: `UNKNOWN` or interrupted payments stay as they are.
 - `tests/integration/test_payments_end_to_end.py` runs real processors under every fault and compares our database with their ledgers.
 
+## Leases
+- While a processor is being called, the attempt says which backend is calling (`lease_owner`) and until when (`lease_expires_at`, 30 seconds, by Postgres's clock). Saving a result clears both. A check constraint allows a lease only while `DISPATCHING`, and requires one then.
+- An expired lease means "look into this", never "not charged". `app/services/leases.py` marks the attempt and payment `UNKNOWN`, so nobody else is asked. Row locks let only one worker do so.
+- A late result is still saved if nobody has acted on the expired lease. After that it is ignored, and reconciliation must find the charge.
+- Nothing runs that code until Milestone 6. A payment stuck at `PENDING` has no lease, because nobody was called.
+
 ## Routing
 - Two stages, in plain Python with no database access: rule processors out, then choose with a policy.
 - Before any policy, routing also rules out a processor whose breaker is open (`CIRCUIT_OPEN`) or that has as many payments in progress as it can take (`AT_CAPACITY`). The second is a good guess: payments arriving together can slip past it, and then the processor refuses them and they fail over.
