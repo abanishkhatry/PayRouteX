@@ -18,6 +18,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 TIMED_OUT = "TIMED_OUT"
 COULD_NOT_CONNECT = "COULD_NOT_CONNECT"
+# The processors' own word for being full.
+OVERLOADED = "OVERLOADED"
 
 
 class ChargeOutcome(StrEnum):

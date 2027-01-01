@@ -50,6 +50,12 @@
 - Declines count as the processor working. Response times come only from requests where it worked, because failing to connect is quick.
 - Measuring happens after the result is saved in Postgres, and waits at most 0.2 seconds for Redis. If Redis is unavailable, payments carry on without it.
 
+## Circuit breakers
+- One per processor, in Redis, shared by every backend. It opens when at least 5 payments and at least half failed within 30 seconds. After 30 more seconds, 3 test payments are let through: all must work to close it, and one failure opens it again. The numbers are settings (`BREAKER_*`).
+- Each decision is a Lua script, so checking for a free test place and taking it cannot be split by another request.
+- Declines and permanent refusals count as working. `OVERLOADED` counts as neither, because a full processor is not a broken one.
+- Results of attempts that started before it opened are ignored. Without Redis, every breaker counts as closed: breakers avoid trouble, they do not prevent double charges.
+
 ## Data model decisions
 - Products and card profiles use short readable IDs. Everything customers create uses UUIDs.
 - `payment_events` uses a counting number, because events saved together share a timestamp. A trigger refuses updates and deletes. The app still logs in as a database administrator, so this prevents mistakes, not misuse.

@@ -13,6 +13,7 @@ from sqlalchemy import Engine
 from app.domain.routing import ProcessorStats, RoutingPolicy
 from app.main import create_app
 from app.processors.adapter import ChargeOutcome, ChargeResult
+from app.services.circuit_breaker import CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
 from tests.integration.helpers import ADMIN, PretendProcessors, private_metrics, set_routing_policy
 from tests.integration.real_processor import free_port
@@ -166,6 +167,7 @@ async def test_payments_work_without_redis(
         metrics = ProcessorMetrics(redis)
         app.state.processors = processors
         app.state.processor_metrics = metrics
+        app.state.breakers = CircuitBreakers(redis)
         set_routing_policy(database_engine, policy)
         started = time.monotonic()
         payment = await pay(client)

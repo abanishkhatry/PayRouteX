@@ -6,7 +6,7 @@ else may be asked.
 
 from enum import StrEnum
 
-from app.processors.adapter import COULD_NOT_CONNECT, ChargeOutcome
+from app.processors.adapter import COULD_NOT_CONNECT, OVERLOADED, ChargeOutcome
 
 
 class FailureCategory(StrEnum):
@@ -20,7 +20,7 @@ class FailureCategory(StrEnum):
 
 # A list of what may be retried, not of what may not: a reason we have never seen is not retried
 # until someone decides that it should be.
-RETRYABLE_REASONS = frozenset({COULD_NOT_CONNECT, "OVERLOADED", "TEMPORARILY_REFUSED"})
+RETRYABLE_REASONS = frozenset({COULD_NOT_CONNECT, OVERLOADED, "TEMPORARILY_REFUSED"})
 
 
 def categorize_failure(outcome: ChargeOutcome, reason: str | None) -> FailureCategory | None:

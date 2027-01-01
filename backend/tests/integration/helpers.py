@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.domain.routing import RoutingPolicy
 from app.models import Order, Payment, RoutingSettings
 from app.processors.adapter import Charge, ChargeOutcome, ChargeResult
+from app.services.circuit_breaker import CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
 
 ADMIN = {"X-Admin-Token": "test-only-backend-admin-token"}
@@ -55,17 +56,29 @@ def new_payment(session: Session, **changes: Any) -> Payment:
 
 
 @asynccontextmanager
-async def private_metrics(**changes: Any) -> AsyncIterator[ProcessorMetrics]:
-    """Real Redis, with its own keys, so tests never mix with each other or your local app."""
+async def private_redis() -> AsyncIterator[tuple[Redis, str]]:
+    """Real Redis, with a prefix for its keys, so tests never mix with each other or your app."""
     prefix = f"test:{uuid4()}"
     redis = Redis.from_url(str(get_settings().redis_url))
     try:
-        yield ProcessorMetrics(redis, prefix=prefix, **changes)
+        yield redis, prefix
         keys = [key async for key in redis.scan_iter(f"{prefix}:*")]
         if keys:
             await redis.delete(*keys)
     finally:
         await redis.aclose()
+
+
+@asynccontextmanager
+async def private_metrics(**changes: Any) -> AsyncIterator[ProcessorMetrics]:
+    async with private_redis() as (redis, prefix):
+        yield ProcessorMetrics(redis, prefix=prefix, **changes)
+
+
+@asynccontextmanager
+async def private_breakers(**changes: Any) -> AsyncIterator[CircuitBreakers]:
+    async with private_redis() as (redis, prefix):
+        yield CircuitBreakers(redis, prefix=prefix, **changes)
 
 
 class PretendProcessors:

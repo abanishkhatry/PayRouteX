@@ -15,7 +15,6 @@ from redis.asyncio import Redis
 from sqlalchemy import Engine
 
 from app.domain.routing import RoutingPolicy
-from app.services.processor_metrics import ProcessorMetrics
 from tests.integration.end_to_end import app_using, check_against_ledgers, new_request, pay
 from tests.integration.helpers import ADMIN, set_routing_policy
 from tests.integration.real_processor import RealProcessor, free_port, running
@@ -222,7 +221,7 @@ async def test_redis_is_unreachable(
 ) -> None:
     set_routing_policy(database_engine, routing_policy)
     redis = Redis(host="127.0.0.1", port=free_port())
-    async with app_using(real.values(), 2, ProcessorMetrics(redis)) as client:
+    async with app_using(real.values(), 2, redis) as client:
         payments = await pay_together(client, *["US-01"] * 6)
         decisions = [await explained(client, payment) for payment in payments]
     await redis.aclose()

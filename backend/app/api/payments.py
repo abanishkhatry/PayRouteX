@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
+    BreakersDep,
     PaymentRouterDep,
     ProcessorMetricsDep,
     ProcessorsDep,
@@ -56,6 +57,7 @@ async def create_payment(
     processors: ProcessorsDep,
     payment_router: PaymentRouterDep,
     metrics: ProcessorMetricsDep,
+    breakers: BreakersDep,
     settings: SettingsDep,
     response: Response,
 ) -> PaymentOut:
@@ -97,6 +99,7 @@ async def create_payment(
             processors,
             payment_router,
             metrics,
+            breakers,
             payment_id,
             max_attempts=settings.max_payment_attempts,
         )

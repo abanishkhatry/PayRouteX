@@ -8,9 +8,7 @@ Two keys per processor:
 - "<prefix>:<id>:active" holds the attempts in progress, with the time each one started.
 """
 
-import asyncio
 import json
-import logging
 import math
 import time
 from collections.abc import Callable, Sequence
@@ -19,12 +17,10 @@ from typing import Any
 from uuid import UUID
 
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
 
+from app.core.redis import or_none
 from app.domain.routing import ProcessorStats
 from app.processors.adapter import TIMED_OUT, ChargeOutcome, ChargeResult
-
-logger = logging.getLogger(__name__)
 
 MAX_RESULTS = 100
 # Without an age limit, a processor that had a bad moment and then got no more payments would
@@ -33,8 +29,6 @@ MAX_AGE_SECONDS = 5 * 60
 # An attempt whose backend crashed is never marked as finished, so it stops counting after this.
 # Calls take a few seconds at most.
 MAX_ACTIVE_SECONDS = 30
-# The longest a payment waits for Redis, each time.
-REDIS_TIMEOUT_SECONDS = 0.2
 
 # A decline is the bank's answer. The processor did its job.
 _WORKED = {ChargeOutcome.APPROVED, ChargeOutcome.DECLINED}
@@ -88,7 +82,7 @@ class ProcessorMetrics:
         pipeline = self._redis.pipeline()
         pipeline.zadd(active, {str(attempt_id): self._clock()})
         pipeline.expire(active, MAX_ACTIVE_SECONDS)
-        await self._run(pipeline)
+        await or_none(pipeline.execute(), "processor metrics")
 
     async def finished(self, processor_id: str, attempt_id: UUID, result: ChargeResult) -> None:
         results = self._results_key(processor_id)
@@ -103,7 +97,7 @@ class ProcessorMetrics:
         pipeline.lpush(results, json.dumps(entry))
         pipeline.ltrim(results, 0, MAX_RESULTS - 1)
         pipeline.expire(results, MAX_AGE_SECONDS)
-        await self._run(pipeline)
+        await or_none(pipeline.execute(), "processor metrics")
 
     async def read(self, processor_ids: Sequence[str]) -> dict[str, ProcessorStats] | None:
         """None if Redis cannot be reached."""
@@ -112,7 +106,7 @@ class ProcessorMetrics:
         for processor_id in processor_ids:
             pipeline.lrange(self._results_key(processor_id), 0, -1)
             pipeline.zcount(self._active_key(processor_id), now - MAX_ACTIVE_SECONDS, "+inf")
-        replies = await self._run(pipeline)
+        replies: list[Any] | None = await or_none(pipeline.execute(), "processor metrics")
         if replies is None:
             return None
         stats = {}
@@ -122,18 +116,6 @@ class ProcessorMetrics:
             recent = [result for result in results if result.at > now - MAX_AGE_SECONDS]
             stats[processor_id] = summarize(recent, in_progress)
         return stats
-
-    async def _run(self, pipeline: Any) -> list[Any] | None:
-        try:
-            async with asyncio.timeout(REDIS_TIMEOUT_SECONDS):
-                replies: list[Any] = await pipeline.execute()
-                return replies
-        except (RedisError, OSError, TimeoutError) as error:
-            # Only the type is logged: driver messages can contain connection details.
-            logger.warning(
-                "Processor metrics are unavailable", extra={"error_type": type(error).__name__}
-            )
-            return None
 
     def _results_key(self, processor_id: str) -> str:
         return f"{self._prefix}:{processor_id}:results"

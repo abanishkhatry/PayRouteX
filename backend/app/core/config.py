@@ -47,6 +47,13 @@ class Settings(BaseSettings):
     # How many processors may be asked for one payment.
     max_payment_attempts: int = Field(default=3, ge=1)
 
+    # Circuit breakers: BreakerRules in services/circuit_breaker.py explains each one.
+    breaker_window_seconds: float = Field(default=30, gt=0)
+    breaker_min_failures: int = Field(default=5, ge=1)
+    breaker_failure_rate: float = Field(default=0.5, gt=0, le=1)
+    breaker_open_seconds: float = Field(default=30, gt=0)
+    breaker_test_payments: int = Field(default=3, ge=1)
+
     @property
     def processor_urls(self) -> dict[str, str]:
         """Addresses by processor ID, matching the IDs in the processors table."""

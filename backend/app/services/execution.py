@@ -8,6 +8,7 @@ Separate transactions, with the call to the processor between them:
 If we crash during a call, the payment is left at PROCESSING, which means "may have charged".
 """
 
+import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -44,6 +45,7 @@ from app.models import (
     RoutingSettings,
 )
 from app.processors.adapter import Charge, ChargeOutcome, ChargeResult, ProcessorAdapter
+from app.services.circuit_breaker import CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
 
 logger = logging.getLogger(__name__)
@@ -110,6 +112,7 @@ async def execute_payment(
     processors: ProcessorAdapter,
     payment_router: PaymentRouter,
     metrics: ProcessorMetrics,
+    breakers: CircuitBreakers,
     payment_id: UUID,
     *,
     max_attempts: int,
@@ -128,7 +131,10 @@ async def execute_payment(
         else:
             await _record(session, claim, result)
         # The payment's result is saved first. Measuring is less important and may fail.
-        await metrics.finished(claim.processor_id, claim.attempt_id, result)
+        await asyncio.gather(
+            metrics.finished(claim.processor_id, claim.attempt_id, result),
+            breakers.record(claim.processor_id, claim.attempt_id, result),
+        )
         claim = next_claim
 
 

@@ -6,14 +6,16 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from httpx import ASGITransport, AsyncClient, Response
+from redis.asyncio import Redis
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session
 
 from app.main import create_app
 from app.models import Payment, PaymentAttempt
 from app.processors.adapter import HttpProcessorAdapter
+from app.services.circuit_breaker import CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
-from tests.integration.helpers import private_metrics
+from tests.integration.helpers import private_breakers, private_metrics
 from tests.integration.real_processor import RealProcessor
 
 Request = dict[str, Any]
@@ -23,9 +25,9 @@ Request = dict[str, Any]
 async def app_using(
     processors: Iterable[RealProcessor],
     timeout_seconds: float,
-    metrics: ProcessorMetrics | None = None,
+    redis: Redis | None = None,
 ) -> AsyncIterator[AsyncClient]:
-    """Calls our real app, with these processors."""
+    """Calls our real app, with these processors and, if given, this Redis."""
     app = create_app()
     adapter = HttpProcessorAdapter(
         {processor.id: processor.url for processor in processors},
@@ -35,10 +37,12 @@ async def app_using(
     async with (
         app.router.lifespan_context(app),
         AsyncClient(transport=ASGITransport(app), base_url="http://test") as client,
-        private_metrics() as own_metrics,
+        private_metrics() as metrics,
+        private_breakers() as breakers,
     ):
         app.state.processors = adapter
-        app.state.processor_metrics = metrics or own_metrics
+        app.state.processor_metrics = metrics if redis is None else ProcessorMetrics(redis)
+        app.state.breakers = breakers if redis is None else CircuitBreakers(redis)
         yield client
     await adapter.aclose()
 

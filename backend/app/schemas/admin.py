@@ -4,6 +4,7 @@ from typing import Annotated, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.routing import RoutingPolicy
+from app.services.circuit_breaker import BreakerState
 
 Weight = Annotated[float, Field(ge=0, le=1)]
 
@@ -57,11 +58,12 @@ class ProcessorOut(BaseModel):
 
 
 class ProcessorMetricsOut(BaseModel):
-    """Recent results only: the last 100, and at most 5 minutes old. Rates are from 0 to 1.
+    """Whether new payments may go to a processor, and how it has been doing.
+
+    Recent results only: the last 100, and at most 5 minutes old. Rates are from 0 to 1.
     Empty values mean there is nothing to work them out from."""
 
-    model_config = ConfigDict(from_attributes=True)
-
+    circuit_breaker: BreakerState
     requests: int
     in_progress: int
     success_rate: float | None

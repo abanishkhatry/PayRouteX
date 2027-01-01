@@ -14,8 +14,15 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.domain.routing import RoutingPolicy
 from app.main import create_app
+from app.services.circuit_breaker import CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
-from tests.integration.helpers import ADMIN, PretendProcessors, private_metrics, set_routing_policy
+from tests.integration.helpers import (
+    ADMIN,
+    PretendProcessors,
+    private_breakers,
+    private_metrics,
+    set_routing_policy,
+)
 
 TEST_DATABASE = "payroutex_test"
 
@@ -68,10 +75,17 @@ async def metrics() -> AsyncIterator[ProcessorMetrics]:
 
 
 @pytest.fixture
+async def breakers() -> AsyncIterator[CircuitBreakers]:
+    async with private_breakers() as breakers:
+        yield breakers
+
+
+@pytest.fixture
 async def app(
     processors: PretendProcessors,
     routing_policy: RoutingPolicy,
     metrics: ProcessorMetrics,
+    breakers: CircuitBreakers,
     database_engine: Engine,
 ) -> AsyncIterator[FastAPI]:
     """The real app, with the test database and pretend processors."""
@@ -80,6 +94,7 @@ async def app(
     async with app.router.lifespan_context(app):
         app.state.processors = processors
         app.state.processor_metrics = metrics
+        app.state.breakers = breakers
         yield app
 
 

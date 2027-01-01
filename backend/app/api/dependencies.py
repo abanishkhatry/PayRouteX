@@ -7,6 +7,7 @@ from fastapi import Depends, Request
 from app.core.config import Settings
 from app.domain.routing import PaymentRouter
 from app.processors.adapter import ProcessorAdapter
+from app.services.circuit_breaker import CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
 
 
@@ -30,7 +31,13 @@ def get_processor_metrics(request: Request) -> ProcessorMetrics:
     return metrics
 
 
+def get_breakers(request: Request) -> CircuitBreakers:
+    breakers: CircuitBreakers = request.app.state.breakers
+    return breakers
+
+
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 ProcessorsDep = Annotated[ProcessorAdapter, Depends(get_processors)]
 PaymentRouterDep = Annotated[PaymentRouter, Depends(get_payment_router)]
 ProcessorMetricsDep = Annotated[ProcessorMetrics, Depends(get_processor_metrics)]
+BreakersDep = Annotated[CircuitBreakers, Depends(get_breakers)]

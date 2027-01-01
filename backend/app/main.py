@@ -13,6 +13,7 @@ from app.core.health import postgres_check, rabbitmq_check, redis_check
 from app.core.logging import configure_logging
 from app.domain.routing import PaymentRouter
 from app.processors.adapter import HttpProcessorAdapter
+from app.services.circuit_breaker import BreakerRules, CircuitBreakers
 from app.services.processor_metrics import ProcessorMetrics
 
 
@@ -30,6 +31,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.processors = processors
     app.state.processor_metrics = ProcessorMetrics(redis)
+    app.state.breakers = CircuitBreakers(
+        redis,
+        BreakerRules(
+            window_seconds=settings.breaker_window_seconds,
+            min_failures=settings.breaker_min_failures,
+            failure_rate=settings.breaker_failure_rate,
+            open_seconds=settings.breaker_open_seconds,
+            test_payments=settings.breaker_test_payments,
+        ),
+    )
     app.state.payment_router = PaymentRouter()
     app.state.health_checks = {
         "postgres": postgres_check(engine),

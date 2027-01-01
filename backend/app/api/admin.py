@@ -1,19 +1,20 @@
 """For operators: see how the processors are doing and change how one is chosen. Every endpoint
 needs the admin token."""
 
+import asyncio
 import logging
 import secrets
 from collections.abc import Sequence
+from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import APIKeyHeader
 from sqlalchemy import select, update
 
-from app.api.dependencies import ProcessorMetricsDep
+from app.api.dependencies import BreakersDep, ProcessorMetricsDep
 from app.core.config import Settings
 from app.core.database import SessionDep
-from app.domain.routing import ProcessorStats
 from app.models import Processor, RoutingSettings
 from app.schemas.admin import (
     ProcessorMetricsOut,
@@ -77,26 +78,27 @@ async def list_processors(session: SessionDep) -> Sequence[Processor]:
 
 @router.get(
     "/processors/{processor_id}/metrics",
-    response_model=ProcessorMetricsOut,
     responses={
         404: {"description": "Unknown processor"},
         503: {"description": "The measurements are unavailable"},
     },
 )
 async def get_processor_metrics(
-    processor_id: str, session: SessionDep, metrics: ProcessorMetricsDep
-) -> ProcessorStats:
+    processor_id: str, session: SessionDep, metrics: ProcessorMetricsDep, breakers: BreakersDep
+) -> ProcessorMetricsOut:
     found = await session.scalar(select(Processor.id).where(Processor.id == processor_id))
     # Ends the transaction, so none is open while we wait for Redis.
     await session.commit()
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Processor not found")
-    stats = await metrics.read([processor_id])
-    if stats is None:
+    stats, states = await asyncio.gather(
+        metrics.read([processor_id]), breakers.states([processor_id])
+    )
+    if stats is None or states is None:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE, "The measurements are unavailable right now"
         )
-    return stats[processor_id]
+    return ProcessorMetricsOut(circuit_breaker=states[processor_id], **asdict(stats[processor_id]))
 
 
 def _policy_out(settings: RoutingSettings) -> RoutingPolicyOut:

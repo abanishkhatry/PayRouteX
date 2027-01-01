@@ -138,6 +138,7 @@ async def test_metrics(client: AsyncClient) -> None:
     assert (before["requests"], before["success_rate"]) == (0, None)
     await pay(client)
     assert (await client.get(url, headers=ADMIN)).json() == {
+        "circuit_breaker": "CLOSED",
         "requests": 1,
         "in_progress": 0,
         "success_rate": 1.0,
