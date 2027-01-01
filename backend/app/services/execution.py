@@ -8,6 +8,7 @@ If we crash in between, the payment is left at PROCESSING, which means "may have
 """
 
 import logging
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
@@ -21,7 +22,13 @@ from app.domain.attempt_state import (
     is_attempt_final,
 )
 from app.domain.payment_state import PaymentStatus, ensure_can_transition, is_final
-from app.domain.routing import PaymentProfile, PaymentRouter, ProcessorProfile
+from app.domain.routing import (
+    PaymentProfile,
+    PaymentRouter,
+    ProcessorProfile,
+    ProcessorStats,
+    Route,
+)
 from app.models import (
     CardProfile,
     Order,
@@ -76,7 +83,11 @@ async def execute_payment(
     payment_id: UUID,
 ) -> None:
     """Charge a PENDING payment. Does nothing if another request got to it first."""
-    claim = await _claim(session, payment_router, payment_id)
+    available = await _load_processors(session)
+    stats = None
+    if payment_router.uses_stats:
+        stats = await metrics.read([processor.id for processor in available])
+    claim = await _claim(session, payment_router, available, stats, payment_id)
     if claim is None:
         return
     # No transaction is open here, so a slow processor does not hold a database connection.
@@ -88,7 +99,11 @@ async def execute_payment(
 
 
 async def _claim(
-    session: AsyncSession, payment_router: PaymentRouter, payment_id: UUID
+    session: AsyncSession,
+    payment_router: PaymentRouter,
+    available: Sequence[ProcessorProfile],
+    stats: Mapping[str, ProcessorStats] | None,
+    payment_id: UUID,
 ) -> _Claim | None:
     payment, card = (
         await session.execute(
@@ -101,7 +116,17 @@ async def _claim(
         await session.rollback()
         return None
 
-    decision = await _route(session, payment_router, payment, card)
+    route = payment_router.route(
+        PaymentProfile(
+            issuer_country=card.issuer_country,
+            network=card.network,
+            currency=payment.currency,
+            amount_minor=payment.amount_minor,
+        ),
+        available,
+        stats,
+    )
+    decision = _decision(payment, route)
     processor_id = decision.selected_processor_id
     if processor_id is None:
         failed = await _change_status(
@@ -164,31 +189,26 @@ async def _claim(
     )
 
 
-async def _route(
-    session: AsyncSession, payment_router: PaymentRouter, payment: Payment, card: CardProfile
-) -> RoutingDecision:
-    """Choose a processor. Does not save the decision."""
-    processors = await session.scalars(select(Processor).order_by(Processor.id))
-    route = payment_router.route(
-        PaymentProfile(
-            issuer_country=card.issuer_country,
-            network=card.network,
-            currency=payment.currency,
-            amount_minor=payment.amount_minor,
-        ),
-        [
-            ProcessorProfile(
-                id=processor.id,
-                enabled=processor.enabled,
-                countries=frozenset(processor.supported_countries),
-                networks=frozenset(processor.supported_networks),
-                currencies=frozenset(processor.supported_currencies),
-                base_fee_minor=processor.base_fee_minor,
-                percentage_fee=processor.percentage_fee,
-            )
-            for processor in processors
-        ],
-    )
+async def _load_processors(session: AsyncSession) -> list[ProcessorProfile]:
+    processors = (await session.scalars(select(Processor).order_by(Processor.id))).all()
+    # Ends the transaction, so none is open while we wait for Redis.
+    await session.commit()
+    return [
+        ProcessorProfile(
+            id=processor.id,
+            enabled=processor.enabled,
+            countries=frozenset(processor.supported_countries),
+            networks=frozenset(processor.supported_networks),
+            currencies=frozenset(processor.supported_currencies),
+            base_fee_minor=processor.base_fee_minor,
+            percentage_fee=processor.percentage_fee,
+            max_concurrency=processor.max_concurrency,
+        )
+        for processor in processors
+    ]
+
+
+def _decision(payment: Payment, route: Route) -> RoutingDecision:
     return RoutingDecision(
         payment_id=payment.id,
         routing_policy=route.policy,

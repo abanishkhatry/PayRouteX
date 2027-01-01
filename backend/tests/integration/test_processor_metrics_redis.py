@@ -9,9 +9,10 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from redis.asyncio import Redis
 
+from app.domain.routing import PaymentRouter, ProcessorStats, RoutingPolicy
 from app.main import create_app
 from app.processors.adapter import ChargeOutcome, ChargeResult
-from app.services.processor_metrics import ProcessorMetrics, ProcessorStats
+from app.services.processor_metrics import ProcessorMetrics
 from tests.integration.helpers import PretendProcessors, private_metrics
 from tests.integration.real_processor import free_port
 
@@ -146,9 +147,10 @@ async def stopped_server() -> AsyncIterator[int]:
     yield free_port()
 
 
+@pytest.mark.parametrize("policy", [RoutingPolicy.ROUND_ROBIN, RoutingPolicy.WEIGHTED])
 @pytest.mark.parametrize("broken_redis", [stopped_server, silent_server])
 async def test_payments_work_without_redis(
-    processors: PretendProcessors, broken_redis: Any
+    processors: PretendProcessors, broken_redis: Any, policy: RoutingPolicy
 ) -> None:
     app = create_app()
     async with (
@@ -160,10 +162,11 @@ async def test_payments_work_without_redis(
         metrics = ProcessorMetrics(redis)
         app.state.processors = processors
         app.state.processor_metrics = metrics
+        app.state.payment_router = PaymentRouter(policy)
         started = time.monotonic()
         payment = await pay(client)
         assert payment["status"] == "SUCCEEDED"
-        # Two waits of 0.2 seconds at most, plus the payment itself.
+        # Three waits of 0.2 seconds at most, plus the payment itself.
         assert time.monotonic() - started < 1
         assert await metrics.read(["a"]) is None
         await redis.aclose()

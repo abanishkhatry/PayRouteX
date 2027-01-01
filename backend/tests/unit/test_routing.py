@@ -1,6 +1,7 @@
 from collections import Counter
 from dataclasses import replace
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -9,7 +10,9 @@ from app.domain.routing import (
     PaymentProfile,
     PaymentRouter,
     ProcessorProfile,
+    ProcessorStats,
     RoutingPolicy,
+    RoutingWeights,
     check_eligibility,
 )
 
@@ -17,12 +20,21 @@ NETWORKS = frozenset({"VISA", "MASTERCARD"})
 USD = frozenset({"USD"})
 
 # The same countries and fees as the real processors.
-A = ProcessorProfile("a", True, frozenset({"US", "GB", "DE"}), NETWORKS, USD, 30, Decimal("2.90"))
+A = ProcessorProfile(
+    "a", True, frozenset({"US", "GB", "DE"}), NETWORKS, USD, 30, Decimal("2.90"), 10
+)
 B = ProcessorProfile(
-    "b", True, frozenset({"US", "GB", "DE", "IN", "JP"}), NETWORKS, USD, 10, Decimal("1.90")
+    "b", True, frozenset({"US", "GB", "DE", "IN", "JP"}), NETWORKS, USD, 10, Decimal("1.90"), 25
 )
 C = ProcessorProfile(
-    "c", True, frozenset({"US", "GB", "DE", "IN", "JP", "NP"}), NETWORKS, USD, 20, Decimal("2.40")
+    "c",
+    True,
+    frozenset({"US", "GB", "DE", "IN", "JP", "NP"}),
+    NETWORKS,
+    USD,
+    20,
+    Decimal("2.40"),
+    15,
 )
 
 US_VISA = PaymentProfile(issuer_country="US", network="VISA", currency="USD", amount_minor=500)
@@ -71,7 +83,7 @@ def test_each_reason(processor: ProcessorProfile, reason: ExclusionReason) -> No
 
 def test_every_reason_is_given_not_only_the_first() -> None:
     nothing = frozenset[str]()
-    useless = ProcessorProfile("a", False, nothing, nothing, nothing, 0, Decimal(0))
+    useless = ProcessorProfile("a", False, nothing, nothing, nothing, 0, Decimal(0), 1)
     result = check_eligibility(US_VISA, [useless])
     assert result.eligible == ()
     assert set(result.excluded["a"]) == set(ExclusionReason)
@@ -125,7 +137,7 @@ def test_lowest_cost_depends_on_the_amount() -> None:
 
 def test_lowest_cost_ignores_a_cheaper_processor_that_is_excluded() -> None:
     route = PaymentRouter(RoutingPolicy.LOWEST_COST).route(NEPALI_VISA, PROCESSORS)
-    assert route.scores == {"c": {"fee_minor": 32.0}}
+    assert route.scores == {"processors": {"c": {"fee_minor": 32.0}}}
 
 
 @pytest.mark.parametrize("policy", RoutingPolicy)
@@ -133,3 +145,101 @@ def test_no_policy_selects_anyone_when_nobody_is_eligible(policy: RoutingPolicy)
     route = PaymentRouter(policy).route(replace(US_VISA, issuer_country="FR"), PROCESSORS)
     assert (route.policy, route.selected, route.scores) == (policy, None, None)
     assert set(route.eligibility.excluded) == {"a", "b", "c"}
+
+
+def healthy(latency_ms: int | None = 100, **changes: Any) -> ProcessorStats:
+    values: dict[str, Any] = {
+        "requests": 20,
+        "in_progress": 0,
+        "success_rate": 1.0,
+        "timeout_rate": 0.0,
+        "approval_rate": 0.9,
+        "p50_latency_ms": latency_ms,
+        "p95_latency_ms": latency_ms,
+        **changes,
+    }
+    return ProcessorStats(**values)
+
+
+# Nothing it was asked lately worked.
+BROKEN = healthy(None, success_rate=0.0, approval_rate=None)
+STATS = {"a": healthy(115), "b": healthy(214), "c": healthy(337)}
+
+
+def choose(
+    policy: RoutingPolicy, stats: dict[str, ProcessorStats] | None, **options: Any
+) -> tuple[str | None, dict[str, Any]]:
+    route = PaymentRouter(policy, **options).route(US_VISA, PROCESSORS, stats)
+    assert route.scores is not None
+    return route.selected, route.scores
+
+
+def test_lowest_latency() -> None:
+    selected, scores = choose(RoutingPolicy.LOWEST_LATENCY, STATS)
+    assert selected == "a"
+    assert scores["processors"]["b"] == {"p50_latency_ms": 214}
+
+
+def test_lowest_latency_puts_a_broken_processor_last() -> None:
+    assert choose(RoutingPolicy.LOWEST_LATENCY, STATS | {"a": BROKEN})[0] == "b"
+
+
+def test_weighted_scores() -> None:
+    selected, scores = choose(RoutingPolicy.WEIGHTED, STATS)
+    assert selected == "b"
+    assert {id: values["score"] for id, values in scores["processors"].items()} == {
+        "a": 0.457,
+        "b": 0.4934,
+        "c": 0.4407,
+    }
+    assert scores["processors"]["a"] == {
+        "score": 0.457,
+        "success": 1.0,
+        "approval": 0.9,
+        "latency": 0.115,
+        "cost": 1.0,
+        "load": 0.0,
+    }
+
+
+@pytest.mark.parametrize(
+    "worse_b",
+    [
+        healthy(214, success_rate=0.5),
+        healthy(214, approval_rate=0.5),
+        healthy(900),
+        healthy(214, in_progress=25),
+        BROKEN,
+    ],
+    ids=["failing", "declining", "slow", "busy", "broken"],
+)
+def test_weighted_moves_away_from_b(worse_b: ProcessorStats) -> None:
+    assert choose(RoutingPolicy.WEIGHTED, STATS | {"b": worse_b})[0] == "a"
+
+
+def test_weights_change_the_choice() -> None:
+    only_latency = RoutingWeights(success=0, approval=0, latency=1, cost=0, load=0)
+    selected, scores = choose(RoutingPolicy.WEIGHTED, STATS, weights=only_latency)
+    assert selected == "a"
+    assert scores["weights"]["latency"] == 1
+
+
+@pytest.mark.parametrize("policy", [RoutingPolicy.LOWEST_LATENCY, RoutingPolicy.WEIGHTED])
+def test_processor_with_the_fewest_results_goes_first_until_all_have_enough(
+    policy: RoutingPolicy,
+) -> None:
+    few = STATS | {"c": healthy(337, requests=3, in_progress=1)}
+    selected, scores = choose(policy, few)
+    assert (selected, scores["fallback"]) == ("c", "NOT_ENOUGH_DATA")
+    assert scores["processors"]["c"] == {"recent_requests": 4}
+    # A processor that cannot take the payment does not matter.
+    route = PaymentRouter(policy).route(INDIAN_VISA, PROCESSORS, STATS | {"a": healthy(requests=0)})
+    assert route.scores is not None and "fallback" not in route.scores
+
+
+@pytest.mark.parametrize("policy", [RoutingPolicy.LOWEST_LATENCY, RoutingPolicy.WEIGHTED])
+def test_processors_take_turns_without_stats(policy: RoutingPolicy) -> None:
+    router = PaymentRouter(policy)
+    routes = [router.route(US_VISA, PROCESSORS, None) for _ in range(4)]
+    assert [route.selected for route in routes] == ["a", "b", "c", "a"]
+    assert routes[0].scores == {"fallback": "NO_METRICS"}

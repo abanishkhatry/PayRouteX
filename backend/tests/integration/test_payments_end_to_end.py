@@ -277,3 +277,30 @@ async def test_more_payments_than_the_processor_can_take(
             )
         )
     assert stuck == 0
+
+
+@pytest.mark.parametrize("routing_policy", [RoutingPolicy.WEIGHTED])
+async def test_weighted_routing_leaves_a_processor_that_starts_failing(
+    client: AsyncClient, real: dict[str, RealProcessor], database_engine: Engine
+) -> None:
+    async def pay_in_turn(count: int) -> list[dict[str, Any]]:
+        return [(await pay(client, await new_request(client))).json() for _ in range(count)]
+
+    async def chosen(payment: dict[str, Any]) -> str:
+        url = f"/api/v1/payments/{payment['payment_id']}/routing"
+        selected: str = (await client.get(url)).json()[0]["selected_processor_id"]
+        return selected
+
+    learning = await pay_in_turn(16)
+    favourite = await chosen(learning[-1])
+    await real[favourite].set_fault({"mode": "LOST_RESPONSE"})
+    later = await pay_in_turn(10)
+    times_chosen = [await chosen(payment) for payment in later].count(favourite)
+    assert 1 <= times_chosen <= 3
+    assert Counter(payment["status"] for payment in later) == {
+        "UNKNOWN": times_chosen,
+        "SUCCEEDED": 10 - times_chosen,
+    }
+    check_against_ledgers(
+        database_engine, real.values(), [payment["payment_id"] for payment in learning + later]
+    )

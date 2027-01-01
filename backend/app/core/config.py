@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import AmqpDsn, Field, HttpUrl, PostgresDsn, RedisDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from app.domain.routing import RoutingPolicy
+from app.domain.routing import RoutingPolicy, RoutingWeights
 
 # finds the main PayRouteX folder by starting at config.py.
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -30,6 +30,12 @@ class Settings(BaseSettings):
 
     # How to choose between the processors that can take a payment.
     routing_policy: RoutingPolicy = RoutingPolicy.ROUND_ROBIN
+    # How much each thing matters in the WEIGHTED policy.
+    routing_weight_success: float = Field(default=0.4, ge=0)
+    routing_weight_approval: float = Field(default=0.2, ge=0)
+    routing_weight_latency: float = Field(default=0.2, ge=0)
+    routing_weight_cost: float = Field(default=0.1, ge=0)
+    routing_weight_load: float = Field(default=0.1, ge=0)
 
     # how many Postgres connections we keep open for reuse.
     database_pool_size: int = Field(default=10, ge=1)
@@ -40,6 +46,16 @@ class Settings(BaseSettings):
     # How long we wait for a processor: to connect, and for the whole exchange.
     processor_connect_timeout_seconds: float = Field(default=1.0, gt=0)
     processor_total_timeout_seconds: float = Field(default=3.0, gt=0)
+
+    @property
+    def routing_weights(self) -> RoutingWeights:
+        return RoutingWeights(
+            success=self.routing_weight_success,
+            approval=self.routing_weight_approval,
+            latency=self.routing_weight_latency,
+            cost=self.routing_weight_cost,
+            load=self.routing_weight_load,
+        )
 
     @property
     def processor_urls(self) -> dict[str, str]:

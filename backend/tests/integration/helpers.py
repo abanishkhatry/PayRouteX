@@ -53,6 +53,8 @@ class PretendProcessors:
 
     def __init__(self) -> None:
         self.result = ChargeResult(ChargeOutcome.APPROVED, 12, transaction_id="tx-1")
+        # Different results for some processors, by ID.
+        self.results: dict[str, ChargeResult] = {}
         self.calls: list[tuple[str, Charge]] = []
         # Runs during the call, to look at or change things at that moment.
         self.during_call: Callable[[], Awaitable[None]] | None = None
@@ -61,7 +63,7 @@ class PretendProcessors:
         self.calls.append((processor_id, charge))
         if self.during_call is not None:
             await self.during_call()
-        return self.result
+        return self.results.get(processor_id, self.result)
 
     async def look_up(self, processor_id: str, charge: Charge) -> ChargeResult | None:
         raise NotImplementedError

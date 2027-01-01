@@ -21,6 +21,7 @@ from uuid import UUID
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
+from app.domain.routing import ProcessorStats
 from app.processors.adapter import TIMED_OUT, ChargeOutcome, ChargeResult
 
 logger = logging.getLogger(__name__)
@@ -45,22 +46,6 @@ class RecentResult:
     outcome: ChargeOutcome
     reason: str | None
     latency_ms: int
-
-
-@dataclass(frozen=True)
-class ProcessorStats:
-    """Rates are from 0 to 1. None means there is nothing to work it out from."""
-
-    requests: int
-    in_progress: int
-    # How often the processor did its job, whatever the bank's answer was.
-    success_rate: float | None
-    timeout_rate: float | None
-    # Of the requests where it did its job, how many the bank approved.
-    approval_rate: float | None
-    # Also only from those requests: failing to connect is quick, but it is not good.
-    p50_latency_ms: int | None
-    p95_latency_ms: int | None
 
 
 def summarize(results: Sequence[RecentResult], in_progress: int) -> ProcessorStats:

@@ -30,7 +30,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.processors = processors
     app.state.processor_metrics = ProcessorMetrics(redis)
-    app.state.payment_router = PaymentRouter(settings.routing_policy)
+    app.state.payment_router = PaymentRouter(settings.routing_policy, settings.routing_weights)
     app.state.health_checks = {
         "postgres": postgres_check(engine),
         "redis": redis_check(redis),

@@ -198,10 +198,76 @@ async def test_fees_are_saved_with_the_decision(client: AsyncClient) -> None:
     (decision,) = await routing(client, payment)
     # On $5.00: A charges 30 + 2.9%, B 10 + 1.9% and C 20 + 2.4%.
     assert decision["scores"] == {
-        "a": {"fee_minor": 44.5},
-        "b": {"fee_minor": 19.5},
-        "c": {"fee_minor": 32.0},
+        "processors": {
+            "a": {"fee_minor": 44.5},
+            "b": {"fee_minor": 19.5},
+            "c": {"fee_minor": 32.0},
+        }
     }
+
+
+async def pay_in_turn(client: AsyncClient, count: int) -> list[dict[str, Any]]:
+    """Pays for US orders one after another. Returns the routing decisions."""
+    decisions = []
+    for _ in range(count):
+        payment = await client.post("/api/v1/payments", **await order_latte(client, "US-01"))
+        decisions += await routing(client, payment.json())
+    return decisions
+
+
+def chosen(decisions: list[dict[str, Any]]) -> Counter[str]:
+    return Counter(decision["selected_processor_id"] for decision in decisions)
+
+
+@pytest.mark.parametrize("routing_policy", [RoutingPolicy.WEIGHTED])
+async def test_weighted_moves_away_from_a_failing_processor(
+    client: AsyncClient, processors: PretendProcessors
+) -> None:
+    learning = await pay_in_turn(client, 15)
+    assert chosen(learning) == {"a": 5, "b": 5, "c": 5}
+    assert {decision["scores"]["fallback"] for decision in learning} == {"NOT_ENOUGH_DATA"}
+
+    # All equally good, so the cheapest wins.
+    healthy = await pay_in_turn(client, 5)
+    assert chosen(healthy) == {"b": 5}
+    assert healthy[0]["scores"]["weights"] == {
+        "success": 0.4,
+        "approval": 0.2,
+        "latency": 0.2,
+        "cost": 0.1,
+        "load": 0.1,
+    }
+    assert set(healthy[0]["scores"]["processors"]) == {"a", "b", "c"}
+
+    processors.results["b"] = ChargeResult(ChargeOutcome.UNKNOWN, 3000, reason="TIMED_OUT")
+    failing = await pay_in_turn(client, 10)
+    assert chosen(failing)["b"] <= 2
+    assert failing[-1]["selected_processor_id"] == "c"
+
+
+@pytest.mark.parametrize("routing_policy", [RoutingPolicy.LOWEST_LATENCY])
+async def test_lowest_latency_moves_away_from_a_slow_processor(
+    client: AsyncClient, processors: PretendProcessors
+) -> None:
+    for processor_id, latency_ms in (("a", 100), ("b", 200), ("c", 300)):
+        processors.results[processor_id] = ChargeResult(ChargeOutcome.APPROVED, latency_ms)
+    await pay_in_turn(client, 15)
+    assert chosen(await pay_in_turn(client, 3)) == {"a": 3}
+
+    processors.results["a"] = ChargeResult(ChargeOutcome.APPROVED, 900)
+    decisions = await pay_in_turn(client, 15)
+    assert decisions[-1]["selected_processor_id"] == "b"
+    assert decisions[-1]["scores"]["processors"]["a"] == {"p50_latency_ms": 900}
+
+
+@pytest.mark.parametrize("routing_policy", [RoutingPolicy.LOWEST_LATENCY, RoutingPolicy.WEIGHTED])
+async def test_payments_arriving_together_without_data_are_shared_out(
+    client: AsyncClient, processors: PretendProcessors
+) -> None:
+    requests = [await order_latte(client, "US-01") for _ in range(30)]
+    await asyncio.gather(*(client.post("/api/v1/payments", **request) for request in requests))
+    counts = Counter(processor_id for processor_id, _ in processors.calls)
+    assert min(counts[processor_id] for processor_id in "abc") >= 5
 
 
 async def test_no_processor_accepts_the_card(
