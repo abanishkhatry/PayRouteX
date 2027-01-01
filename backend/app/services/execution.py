@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import any_, func, select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domain.attempt_state import (
@@ -21,6 +21,7 @@ from app.domain.attempt_state import (
     is_attempt_final,
 )
 from app.domain.payment_state import PaymentStatus, ensure_can_transition, is_final
+from app.domain.routing import PaymentProfile, ProcessorProfile, check_eligibility
 from app.models import (
     CardProfile,
     Order,
@@ -146,18 +147,22 @@ async def _claim(session: AsyncSession, payment_id: UUID) -> _Claim | None:
 
 
 async def _choose_processor(session: AsyncSession, card: CardProfile, currency: str) -> str | None:
-    """The first processor that accepts this card. Milestone 4 replaces this with real routing."""
-    return await session.scalar(
-        select(Processor.id)
-        .where(
-            Processor.enabled,
-            any_(Processor.supported_countries) == card.issuer_country,
-            any_(Processor.supported_networks) == card.network,
-            any_(Processor.supported_currencies) == currency,
-        )
-        .order_by(Processor.id)
-        .limit(1)
+    """The first processor that can take this payment. Later steps choose the best one."""
+    processors = await session.scalars(select(Processor).order_by(Processor.id))
+    eligibility = check_eligibility(
+        PaymentProfile(issuer_country=card.issuer_country, network=card.network, currency=currency),
+        [
+            ProcessorProfile(
+                id=processor.id,
+                enabled=processor.enabled,
+                countries=frozenset(processor.supported_countries),
+                networks=frozenset(processor.supported_networks),
+                currencies=frozenset(processor.supported_currencies),
+            )
+            for processor in processors
+        ],
     )
+    return eligibility.eligible[0] if eligibility.eligible else None
 
 
 async def _record(session: AsyncSession, claim: _Claim, result: ChargeResult) -> None:
