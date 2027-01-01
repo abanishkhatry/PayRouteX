@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     # yesterday's coffee.
     late_charge_limit_seconds: float = Field(default=600, ge=0)
 
+    # How often the publisher looks for messages to send, and how long it waits for RabbitMQ.
+    outbox_poll_seconds: float = Field(default=1, gt=0)
+    broker_timeout_seconds: float = Field(default=5, gt=0)
+
     # Circuit breakers: BreakerRules in services/circuit_breaker.py explains each one.
     breaker_window_seconds: float = Field(default=30, gt=0)
     breaker_min_failures: int = Field(default=5, ge=1)

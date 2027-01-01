@@ -143,6 +143,23 @@ services:
       timeout: 5s
       retries: 12
 
+  # Moves messages from Postgres to RabbitMQ.
+  publisher:
+    <<: *backend
+    command: [".venv/bin/python", "-m", "app.workers.publisher"]
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+      # Not required: messages wait in Postgres while RabbitMQ is down.
+      rabbitmq:
+        condition: service_started
+    healthcheck:
+      # It touches this file after every round, so an old one means that it is stuck.
+      test: ["CMD-SHELL", "find /tmp/payroutex-heartbeat -mmin -1 | grep -q ."]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
   frontend:
     image: payroutex-frontend
     build: ./frontend

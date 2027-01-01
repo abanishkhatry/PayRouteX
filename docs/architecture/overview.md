@@ -40,6 +40,12 @@
 - A late result is still saved if nobody has acted on the expired lease. After that it is ignored, and reconciliation must find the charge.
 - Nothing runs that code until Milestone 6. A payment stuck at `PENDING` has no lease, because nobody was called.
 
+## Messages
+- The `publisher` container sends rows from `outbox_events` to RabbitMQ and marks them only after RabbitMQ confirms them. A crash in between sends a message twice, never zero times, so whoever receives it must cope with repeats.
+- Publishers lock the rows they are sending and skip locked ones. Messages that failed before go last.
+- `payment.reconciliation` is a durable quorum queue. A message handed out 5 times without being finished moves to `payment.reconciliation.dead`. That says nothing about the payment: its job is still in Postgres.
+- Only `app/messaging/rabbitmq.py` knows about RabbitMQ.
+
 ## Routing
 - Two stages, in plain Python with no database access: rule processors out, then choose with a policy.
 - Before any policy, routing also rules out a processor whose breaker is open (`CIRCUIT_OPEN`) or that has as many payments in progress as it can take (`AT_CAPACITY`). The second is a good guess: payments arriving together can slip past it, and then the processor refuses them and they fail over.
