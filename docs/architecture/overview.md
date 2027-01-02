@@ -86,6 +86,12 @@
 - Afterwards every payment is compared with the processors' ledgers and with its own history (`check_against_ledgers`): never more than one charge, `SUCCEEDED` means charged, `FAILED` means not charged, and nothing follows an unclear attempt. All end-to-end tests use the same check.
 - The problems come from a fixed seed, but the exact timing varies between runs.
 
+## Proof for Milestone 6
+- `tests/integration/test_recovery_end_to_end.py` repeats the bad day under each policy with two real publishers, reconcilers and sweepers. They are killed at random, reconcilers preferably in the middle of a check, and the connection to RabbitMQ is cut.
+- Then the faults stop and nobody helps. Every payment must become `SUCCEEDED` or `FAILED` and agree with the ledgers, with no job open and both queues empty.
+- A second test covers a processor that never comes back: its payments end with a person, still `UNKNOWN`.
+- Waiting times are shortened to seconds. The workers run as separate processes, as in production, but a "backend crash" is a request stopped partway inside the test.
+
 ## Data model decisions
 - Products and card profiles use short readable IDs. Everything customers create uses UUIDs.
 - `payment_events` uses a counting number, because events saved together share a timestamp. A trigger refuses updates and deletes. The app still logs in as a database administrator, so this prevents mistakes, not misuse.
