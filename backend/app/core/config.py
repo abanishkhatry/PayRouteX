@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     # How often the publisher looks for messages to send, and how long it waits for RabbitMQ.
     outbox_poll_seconds: float = Field(default=1, gt=0)
     broker_timeout_seconds: float = Field(default=5, gt=0)
+    # How often the sweeper looks for forgotten work, and how long something may lie still first.
+    sweep_seconds: float = Field(default=10, gt=0)
+    recovery_grace_seconds: float = Field(default=30, gt=0)
     # How many messages one worker handles at the same time.
     worker_messages_at_once: int = Field(default=10, ge=1)
 

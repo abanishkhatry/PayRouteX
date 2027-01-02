@@ -173,6 +173,17 @@ services:
     stop_grace_period: 30s
     healthcheck: *heartbeat
 
+  # Looks for work that was forgotten after a crash.
+  sweeper:
+    <<: *backend
+    command: [".venv/bin/python", "-m", "app.workers.sweeper"]
+    depends_on:
+      migrations:
+        condition: service_completed_successfully
+    # It may be charging a payment that never started.
+    stop_grace_period: 30s
+    healthcheck: *heartbeat
+
   frontend:
     image: payroutex-frontend
     build: ./frontend

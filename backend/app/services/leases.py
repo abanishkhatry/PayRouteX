@@ -6,8 +6,8 @@ the time runs out and there is still no result, the backend probably crashed.
 That does NOT mean the customer was not charged. The processor may have taken the money just
 before the crash. So the attempt and its payment become UNKNOWN, and nobody else is asked.
 
-Nothing runs this yet. Milestone 6 adds the worker that does, and that then asks the processor
-what really happened.
+The sweeper runs this (see recovery.py), and a worker then asks the processor what really
+happened.
 """
 
 import logging

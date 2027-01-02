@@ -87,14 +87,15 @@ async def change_payment_status(
     if current is PaymentStatus.PROCESSING and new is PaymentStatus.UNKNOWN:
         if attempt_id is None:
             raise ValueError("An UNKNOWN payment needs the attempt to ask about")
-        _request_reconciliation(session, payment_id, attempt_id)
+        request_reconciliation(session, payment_id, attempt_id)
     if current is PaymentStatus.RECONCILING and new is not PaymentStatus.UNKNOWN:
         await _finish_reconciliation(session, payment_id)
     await session.flush()
     return True
 
 
-def _request_reconciliation(session: AsyncSession, payment_id: UUID, attempt_id: UUID) -> None:
+def request_reconciliation(session: AsyncSession, payment_id: UUID, attempt_id: UUID) -> None:
+    """Save a follow-up job and the message about it. Does not commit."""
     job_id = uuid4()
     session.add(ReconciliationJob(id=job_id, payment_id=payment_id, attempt_id=attempt_id))
     tell_workers(session, payment_id, job_id)
